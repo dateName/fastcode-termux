@@ -30,7 +30,7 @@ export const compactCommand = {
             const compacted = readSession(file).filter((fact) => fact?.type === "compacted");
             if (compacted.length === 0)
                 return { message: "No compacted facts in the latest session." };
-            return { message: ["Compacted facts:", ...compacted.map((fact) => `  seq ${fact.seq}: ${fact.summaryRef ?? "(no summaryRef)"} ? dropped=${fact.droppedCount ?? "unmapped"} ? range=${fact.droppedFromSeq ?? "?"}..${fact.droppedToSeq ?? "?"} ? ${fact.source ?? "?"}`)].join("\n") };
+            return { message: ["Compacted facts:", ...compacted.map((fact) => `  seq ${fact.seq}: ${fact.summaryRef ?? "(no summaryRef)"} · dropped=${fact.droppedCount ?? "unmapped"} · range=${fact.droppedFromSeq ?? "?"}..${fact.droppedToSeq ?? "?"} · ${fact.source ?? "?"}`)].join("\n") };
         }
         const config = compactionConfigFromEnv();
         if (!config.enabled)

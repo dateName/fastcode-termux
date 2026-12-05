@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import readline from "node:readline";
 import { getPaths } from "../config/paths.js";
 import { buildChildEnv } from "../lib/child-env.js";
+import { redactDeep } from "../agent/policy/sensitive.js";
 import { HOOK_TIMEOUT_HARD, HOOK_TIMEOUT_SOFT } from "./hook-host.js";
 let activeHost;
 const TRUTHY = new Set(["1", "true", "yes", "on"]);
@@ -213,7 +214,8 @@ export async function dispatchHook(event, ctx = {}) {
     if (!host || host.closed)
         return;
     const id = host.nextId++;
-    const pending = sendAndWait(host, id, event, ctx);
+    const governed = { ...event, event: redactDeep(event.event) };
+    const pending = sendAndWait(host, id, governed, ctx);
     host.inflight.add(pending);
     pending.finally(() => host.inflight.delete(pending));
 }

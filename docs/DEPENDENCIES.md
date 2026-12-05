@@ -3,6 +3,8 @@
 > 对象：`package/package.json`、`package/src`、`plugins/` 与 portable bundle
 > 核验日期：2026-11-26
 > 说明：本文件只记录依赖/插件的用途与边界；版本以 `package/package.json` 为准。
+>
+> **H1 hooks**：只使用 Node 内置 `child_process` / `readline` / `fs`，不新增运行时依赖；hook 子进程 env 走 `buildChildEnv()` allowlist。H2/H3 不改变依赖面。
 
 ## 1. 运行时要求
 

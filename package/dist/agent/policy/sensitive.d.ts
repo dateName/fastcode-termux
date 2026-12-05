@@ -19,4 +19,6 @@ export declare function redactSensitive(content: string): {
     text: string;
     redacted: number;
 };
+/** Recursively redact strings in a plain object/array without changing its shape. */
+export declare function redactDeep(value: any): any;
 export declare function detect(content: string, extraPatterns?: string[]): SensitiveMatch[];

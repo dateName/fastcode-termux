@@ -18,16 +18,68 @@ import { loadConfig, resolveApiKey } from "./config/store.js";
 import { getProviderOrThrow } from "./providers/index.js";
 import { resumeSession } from "./session/projection.js";
 import { createSessionLog } from "./session/log.js";
+import { redactDeep, redactSensitive } from "./agent/policy/sensitive.js";
 import { discoverInstructions, formatInstructionPrompt } from "./session/instructions.js";
 import { cleanupProcesses } from "./lib/lifecycle.js";
 import { EventStream, headlessSessionId, serializeAgentEvent } from "./agent/event-stream.js";
 import { dispatchHook, hookEventFor, hooksEnabledFromEnv, startHookHost, stopHookHost } from "./hooks/dispatch.js";
+
+type HeadlessLogLevel = "off" | "metadata" | "redacted" | "full";
 
 interface HeadlessOptions {
     prompt: string;
     ui: "json" | "plain";
     resume?: string;
     longRun?: boolean;
+}
+
+function headlessLogLevelFromEnv(): HeadlessLogLevel {
+    const raw = (process.env["FASTCODE_HEADLESS_SESSION_LOG"] ?? "").trim().toLowerCase();
+    if (raw === "0" || raw === "false" || raw === "no" || raw === "off")
+        return "off";
+    if (raw === "1" || raw === "true" || raw === "yes" || raw === "on")
+        return "redacted";
+    if (raw === "metadata" || raw === "redacted" || raw === "full")
+        return raw;
+    return "metadata";
+}
+
+const METADATA_OMIT = new Set(["content", "output", "rawOutput", "args", "hint", "text", "reason", "target", "oldText", "newText", "unified"]);
+
+function metadataEntry(entry: Record<string, any>): Record<string, any> {
+    const out: Record<string, any> = {};
+    for (const [key, value] of Object.entries(entry)) {
+        if (key === "toolCalls" && Array.isArray(value)) {
+            out.toolCalls = value.map((call: any) => {
+                const copy = { ...call };
+                if (typeof copy.arguments === "string") {
+                    copy.argumentsChars = copy.arguments.length;
+                    delete copy.arguments;
+                }
+                return copy;
+            });
+            continue;
+        }
+        if (key === "diffs" && Array.isArray(value)) {
+            out.diffsCount = value.length;
+            continue;
+        }
+        if (key === "check" && value && typeof value === "object") {
+            out.checkOmitted = true;
+            continue;
+        }
+        if (METADATA_OMIT.has(key)) {
+            if (typeof value === "string")
+                out[key + "Chars"] = value.length;
+            else if (Array.isArray(value))
+                out[key + "Count"] = value.length;
+            else if (value && typeof value === "object")
+                out[key + "Omitted"] = true;
+            continue;
+        }
+        out[key] = value;
+    }
+    return out;
 }
 
 function optionalBudget(name: string): number | undefined {
@@ -38,9 +90,20 @@ function optionalBudget(name: string): number | undefined {
 export async function runHeadless(options: HeadlessOptions): Promise<void> {
     let config = loadConfig();
     setShellPoolSize(config.shellPoolSize);
-    const headlessSession = process.env["FASTCODE_HEADLESS_SESSION_LOG"] !== "0"
-        ? createSessionLog({ providerId: config.providerId, model: config.model, cwd: process.cwd() })
+    const headlessLogLevel = headlessLogLevelFromEnv();
+    const headlessSession = headlessLogLevel !== "off"
+        ? createSessionLog({ providerId: config.providerId, model: config.model, cwd: process.cwd(), headlessLogLevel })
         : undefined;
+    const appendHeadless = (entry: Record<string, any>): void => {
+        if (!headlessSession)
+            return;
+        if (headlessLogLevel === "full")
+            headlessSession.append(entry);
+        else if (headlessLogLevel === "redacted")
+            headlessSession.append(redactDeep(entry));
+        else
+            headlessSession.append(metadataEntry(entry));
+    };
     const stream = options.ui === "json" ? new EventStream(headlessSession?.id ?? headlessSessionId(options.resume)) : undefined;
     const provider = getProviderOrThrow(config.providerId);
     let apiKey: string | undefined;
@@ -98,18 +161,18 @@ export async function runHeadless(options: HeadlessOptions): Promise<void> {
 
     const requestApproval = async (request: ApprovalRequest): Promise<ApprovalDecision> => {
         if (options.ui === "json") {
-            stream!.emit(encodeGateAsk(request, { diffPreview: config.diffPreview !== false }));
+            stream!.emit(redactDeep(encodeGateAsk(request, { diffPreview: config.diffPreview !== false })));
             const line = await nextLine(request.timeoutMs ?? 60_000);
             if (line === undefined) {
                 const decision: ApprovalDecision = { kind: "deny", reason: "approval timeout/EOF" };
                 // Headless decisions are also appended to the session log; set FASTCODE_HEADLESS_SESSION_LOG=0 to disable.
-                stream!.emit(encodeGateDecision(request, decision, "timeout/EOF"));
+                stream!.emit(redactDeep(encodeGateDecision(request, decision, "timeout/EOF")));
                 return decision;
             }
             const parsed = parseGateDecision(request, line);
-            stream!.emit(encodeGateDecision(request, parsed.decision, parsed.error));
+            stream!.emit(redactDeep(encodeGateDecision(request, parsed.decision, parsed.error)));
             if (parsed.error) {
-                stream!.emit({ event: "gate:error", id: request.id, error: parsed.error });
+                stream!.emit(redactDeep({ event: "gate:error", id: request.id, error: parsed.error }));
                 return parsed.decision;
             }
             return parsed.decision;
@@ -182,7 +245,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<void> {
             onProtocolFallback: (message) => {
                 rememberToolCapability(config.providerId, config.model, "pseudo");
                 if (options.ui === "json")
-                    stream!.emit({ event: "notice", text: message });
+                    stream!.emit(redactDeep({ event: "notice", text: message }));
                 else
                     process.stderr.write(`[fastcode] ${message}\n`);
             },
@@ -194,21 +257,21 @@ export async function runHeadless(options: HeadlessOptions): Promise<void> {
         })) {
             if (event.type === "assistant_raw") {
                 httpRequestCount += 1;
-                headlessSession?.append({ type: "assistant_raw", content: event.text, ...(event.toolCalls ? { toolCalls: event.toolCalls } : {}) });
+                appendHeadless({ type: "assistant_raw", content: event.text, ...(event.toolCalls ? { toolCalls: event.toolCalls } : {}) });
             }
             if (event.type === "tool_call")
-                headlessSession?.append({ type: "tool_call", id: event.id, tool: event.call.tool, args: event.call, native: Boolean(event.native) });
+                appendHeadless({ type: "tool_call", id: event.id, tool: event.call.tool, args: event.call, native: Boolean(event.native) });
             if (event.type === "tool_result")
-                headlessSession?.append({ type: "tool_result", id: event.id, tool: event.call.tool, ok: event.ok, output: event.output, ...(event.rawOutput ? { rawOutput: event.rawOutput } : {}) });
+                appendHeadless({ type: "tool_result", id: event.id, tool: event.call.tool, ok: event.ok, output: event.output, ...(event.rawOutput ? { rawOutput: event.rawOutput } : {}) });
             if (event.type === "notice")
-                headlessSession?.append({ type: "notice", content: event.text });
+                appendHeadless({ type: "notice", content: event.text });
             if (event.type === "egress_denied")
-                headlessSession?.append({ type: "egress_denied", outlet: event.outlet, target: event.target, rule: event.rule, mode: event.mode, wouldBlock: event.wouldBlock, code: event.code, reason: event.reason });
+                appendHeadless({ type: "egress_denied", outlet: event.outlet, target: event.target, rule: event.rule, mode: event.mode, wouldBlock: event.wouldBlock, code: event.code, reason: event.reason });
             if (event.type === "compaction") {
                 if (event.summaryFile)
                     headlessSummaries.add(event.summaryFile);
                 headlessCompaction = { source: event.source, summaryRef: event.summaryFile ?? null };
-                headlessSession?.append({ type: "compacted", source: event.source, summaryRef: event.summaryFile, reason: event.reason, beforeTokens: event.beforeTokens, afterTokens: event.afterTokens, droppedMessages: event.droppedMessages, keepMessages: event.keptMessages });
+                appendHeadless({ type: "compacted", source: event.source, summaryRef: event.summaryFile, reason: event.reason, beforeTokens: event.beforeTokens, afterTokens: event.afterTokens, droppedMessages: event.droppedMessages, keepMessages: event.keptMessages });
                 if (event.reason === "anchor")
                     headlessSession?.checkpoint?.();
             }
@@ -231,11 +294,11 @@ export async function runHeadless(options: HeadlessOptions): Promise<void> {
                 if (frame) {
                     if (event.type === "checkpoint")
                         frame.last_fact_seq = headlessCheckpointSeq;
-                    stream!.emit(frame, event.type === "checkpoint" ? event.turn : undefined);
+                    stream!.emit(redactDeep(frame), event.type === "checkpoint" ? event.turn : undefined);
                 }
             }
             else if (event.type === "assistant_text") {
-                process.stdout.write(event.text);
+                process.stdout.write(redactSensitive(event.text).text);
             }
             else if (event.type === "notice") {
                 process.stderr.write(`[fastcode] ${event.text}\n`);

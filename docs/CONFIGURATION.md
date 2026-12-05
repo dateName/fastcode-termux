@@ -294,7 +294,7 @@ Key 输入时终端以 `*` 掩码显示。↑/↓、Enter 和数字键可操作�
 | 变量 | 作用 |
 |---|---|
 | FASTCODE_HOME | 数据目录（默认 ~/.fastcode） |
-| FASTCODE_LANG | UI 语言（`en` / `zh`，接受 `zh-CN` 等前缀）；优先于 `config.language`；覆盖横幅、输入框、信任确认、选择器、状态栏、活动状态、help/about 与底部统计，命令输出仍多为英文 |
+| FASTCODE_LANG | UI 语言（`en` / `zh`，接受 `zh-CN` 等前缀）；优先于 `config.language`；覆盖横幅、输入框、信任确认、选择器、状态栏、活动状态、`-h`/`help`、`/help` 命令描述、about 与底部统计，非帮助类命令输出仍多为英文 |
 | FASTCODE_STABLE_UI | 设为 1 强制稳定界面 |
 | FASTCODE_BASE_URL | 自定义服务商基地址 |
 | FASTCODE_MODEL | 自定义服务商默认模型 |
@@ -330,7 +330,7 @@ Key 输入时终端以 `*` 掩码显示。↑/↓、Enter 和数字键可操作�
 | FASTCODE_SHELL_ALLOWLIST | 只允许匹配这些正则的命令，分号分隔 |
 | FASTCODE_SHELL_DENY_EXTRA | 追加的危险命令正则，分号分隔 |
 | FASTCODE_RESTRICT_TO_WORKSPACE | 设为 1 额外拒绝 ../ 路径穿越 |
-| FASTCODE_HEADLESS_SESSION_LOG | `--ui json/plain` 是否写 session facts；默认 1，设为 0 关闭 | 1 |
+| FASTCODE_HEADLESS_SESSION_LOG | headless session 记录层级：`metadata`（默认，只写事实/计数，不写输出正文；不能作为完整恢复源）、`redacted`（脱敏后输出）、`full`（完整输出，仅显式）、`off`/`0`（关闭）；`1`/`on` 兼容映射 `redacted` | metadata |
 | FASTCODE_READ_MAX_BYTES | read_file 单次读取上限；read_many 的单文件读取上限，默认 200000 |
 | FASTCODE_READ_SCAN_MAX_BYTES | read_file offset/limit 统计总行数时的扫描上限，默认 8000000；超出时 totalLines 为下界并标记 truncated |
 | FASTCODE_READ_MANY_MAX_BYTES | read_many 的总输出字节预算，默认 400000；超出后跳过剩余文件并给出 hint。单次调用的 `maxBytes` 会被钳制到该值；单文件错误只标记 skipped，不再丢弃整次结果 |
@@ -446,10 +446,10 @@ Soft Gate 命中后生成 pending 请求，由 runner 透传到 TUI resolver；�
 授权范围：`once` 单次；`session` 进程内、绑定 catalogHash；`always` 写入 `trusted.json` 的 `tools`，
 catalogHash 变化后失效。`fastcode trusted` 列出，`fastcode trust --forget <key>` 撤销。
 
-    fastcode --ui tty "prompt"       Ink Picker（默认）
-    fastcode --ui native "prompt"    Termux:API termux-dialog sheet；缺失/超时回落 tty
-    fastcode --ui plain "prompt"     纯文本编号选择（非 TTY 时走 headless）
-    fastcode --ui json "prompt"      NDJSON gate:ask/decision/error，stdout 只输出协议
+    fastcode --ui tty -p "prompt"    Ink Picker（默认）
+    fastcode --ui native -p "prompt" Termux:API termux-dialog sheet；缺失/超时回落 tty
+    fastcode --ui plain -p "prompt"  纯文本编号选择（非 TTY 时走 headless）
+    fastcode --ui json -p "prompt"   NDJSON gate:ask/decision/error，stdout 只输出协议
 
 `--ui json` 还输出 `reasoning` / `loop_detected` / `compaction` / `checkpoint` / `summary`（含 `tool_call_count`、`http_request_count`、`last_turn`）帧，均由 `agent/event-stream.ts` 统一带上 `v:1`、`seq`、`ts`、`session_id`、`turn`；gate 帧同样使用 `v:1`。`stream_error` / `incomplete` / `protocol_error` / `loop_detected` 以非 0 退出；`max_turns` 仍为 0。正常结束后 headless 会回收 resident shell，不会因残留会话挂住进程。
 
@@ -617,16 +617,16 @@ shell 工具有两条执行路径，预算互不共享：
 - `/exit`（`/quit`、`/q`）会中止当前运行、终止所有运行中的 shell 与常驻 shell，再退出；运行中需要二次确认。
 - `Esc` 中止当前 run 并保留已生成文本/部分输出，提示输入 `继续`；`Ctrl+C` 在 run 中第一次先中止并保留部分输出，再按一次才退出。
 
-## 8. CLI 子命令与斜杠命令速查（0.1.9-beta.2）
+## 8. CLI 子命令与斜杠命令速查（0.1.9-beta.3 工作树）
 
-> 原则：子命令与配置类斜杠命令本身不发送模型请求；`fastcode "prompt"`、`resume` 以及 TUI 中发送的消息才会进入对话并可能消耗 token。
+> 原则：子命令与配置类斜杠命令本身不发送模型请求；`fastcode -p "prompt"`（或 `fastcode -- <prompt>`）、`resume` 以及 TUI 中发送的消息才会进入对话并可能消耗 token。
 
 ### 8.1 CLI 子命令（不启动对话）
 
 | 命令 | 作用 |
 |---|---|
 | `fastcode` | 启动 TUI |
-| `fastcode "prompt"` | 启动 TUI 并带初始提示（会进入对话） |
+| `fastcode -p "prompt"` / `fastcode -- <prompt>` | 启动 TUI 并带初始提示（会进入对话） |
 | `fastcode --version` / `-v` | 显示版本 |
 | `fastcode --help` / `-h` / `help` | 显示全部命令与选项（三种写法等价） |
 | `fastcode provider` / `provider <id> [model]` | 列出 provider / 设置默认 provider（无已验证默认模型时必须同时给 model） |

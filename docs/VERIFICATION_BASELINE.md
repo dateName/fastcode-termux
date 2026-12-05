@@ -10,8 +10,13 @@
 |---|---|---|
 | Windows smoke | **547/547** | 2026-11-27，Windows，Node 24.20.0；含 H2 logPath 断言 |
 | H1 hook tests (H1a-1 + H1a-2 + H1a-3 + H1b) | **13 passed** | 2026-11-27，Windows；9 runTask + 2 headless CLI + 2 H1a-2 mtime；含 soft/hard/load-error/default-off/tool-event/IPC-readback |
+| CLI C0/C1 + I18N tests (X1/X2/X3/X4/X5/X6/X7 + N5/N6 + N1-05) | **22 passed** | 2026-12-05，Windows；7 flags/picker 4 sizes+resize/update 3s/semver/`-p`/`--` prompt/unknown command/corrupt session/compact separator/threads clamp/Ctrl+C decision/headless log tiers/zh-en help |
+| N1-05 headless log tiers | **PASS** | 2026-12-05; default `metadata`; `redacted`/`full`/`off` CLI test |
+| N1 display hardening | **PASS** | 2026-12-05; headless stdout + TUI tool result display/session/toolResultsRef/diff |
+| N1 model/hook hardening | **PASS** | 2026-12-05; model history + hooks dispatch redacted; parity `allMessageContentHasSecret=false` / hook `outputHasSecret=false` |
+| I18N CLI help / slash descriptions | **PASS** | 2026-12-05; `FASTCODE_LANG=zh -h`; `/help` zh descriptions |
 | H1a-2 TUI host mtime | **PASS** | 2026-11-27；签名不变复用（load=1/1）；mtime 变化重启（load=1/2）；Windows + Termux |
-| H1a skeleton → H1a-2/H1b/H1c（默认关）`--ui json` baseline | **IDENTICAL** | 2026-11-27；临时骨架副本 2,252,835 vs 当前 2,256,678；删除 `ts`/`session_id` 后 sha256 `84a324a6…`；默认关；TUI pty 见下行 |
+| H1a skeleton → H1a-2/H1b/H1c（默认关）`--ui json` baseline | **IDENTICAL** | 2026-11-27；临时骨架副本 2,252,835 vs 当时 2,256,678；删除 `ts`/`session_id` 后 sha256 `84a324a6…`；默认关；CLI C0/C1 + N5/N6/X5/X6 + N1-05 后当前 bundle 2,270,613，JSON baseline 未复跑 |
 | H1 TUI pty baseline vs current | **PASS** | 2026-11-27；H1a-2 后 H1c/默认关复跑；H1c `TUI HOOKS PASS`；默认关 `TUI PTY IDENTICAL`（过滤 Script/node 元数据）；无 crash/残留；`~/.fastcode` UNCHANGED |
 | H1b/H1c + H1a-2 wiring | **PASS** | 2026-11-27；headless CLI 2 tests PASS；H1c hook TUI PASS；默认关 TUI PASS；TUI warm host mtime 复用/重启 2 tests PASS |
 | H2 logPath / dir contract | **PASS** | 2026-11-27；`logPath` dirname = `<root>/sessions` 且文件存在；`state/` 预留不创建；smoke 547/547 |
@@ -21,12 +26,12 @@
 | POSIX smoke | **547（预计）** | 未实跑 |
 | Termux | **281（历史）** | 2026-11-06 记录，未复跑 |
 | 0.1.6-beta 历史 | 212 | 仅历史记录 |
-| bundle | **2,256,678 bytes** | `dist/cli.js`（H1a-2/H1b/H1c 后） |
+| bundle | **2,270,613 bytes** | `dist/cli.js`（beta.3 worktree + CLI C0/C1 + N5/N6/X5/X6 + N1 加固 + I18N help；未发布） |
 | security | **24 passed / 0 failed / 24 checks** | Windows；2 SKIP：symlink、POSIX mode |
 | `verify:artifacts` | PASS | 5 guard markers |
 | `verify:gate --self-test` | PASS | |
 | SDK 包内容 | `dist/lib.js` / `dist/lib.d.ts` / `dist/public/types.d.ts` | `npm pack --dry-run`；`prepack` 触发 build |
-| 版本 | 0.1.9-beta.2 | 已提交/推送；npm beta.2 未发布 |
+| 版本 | 0.1.9-beta.3 | 工作树未提交/未发布；含 CLI C0/C1 + N5/N6/X5/X6 + N1 加固 + I18N help；GitHub prerelease 仍为 v0.1.9-beta.2；npm beta.2 未发布 |
 | npm dist-tags | latest=0.1.8；beta=0.1.9-beta.1 | 2026-11-27 查询；beta.2 未发布 |
 | GitHub Release | **v0.1.9-beta.2（prerelease）** | 2026-11-27；4 个附件（tar.gz/zip/tgz/SHA256SUMS）；由 tag workflow 构建 |
 | `release/` | 0.1.9-beta.1 历史资产 | 本地未重建；beta.2 资产在 GitHub Release |

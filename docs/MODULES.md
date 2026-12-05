@@ -67,7 +67,7 @@
 | src/agent/approval-store.ts | once/session/always 作用域；session 内存；always 绑 catalogHash | approval, trust, guards |
 | src/agent/approval-native.ts | termux-dialog sheet resolver；feedback 用 termux-dialog text 收集原因；code/index 严格映射，缺失/超时回落 | approval |
 | src/agent/approval-json.ts | NDJSON gate:ask/decision schema、`v:1` 版本与错 id/畸形校验（入站兼容旧 `version`）；feedback 要求 input 并回传用户文本 | approval |
-| src/headless.ts | `--ui json` / 非 TTY plain 的无线程 TUI 运行器；默认写 session log（`FASTCODE_HEADLESS_SESSION_LOG=0` 关闭），frame 与 log 共享 session_id；NDJSON 由 `agent/event-stream.ts` 统一信封（v/seq/ts/session_id/turn）、reasoning/tool_call/tool_result/egress_denied/gate/notice（plain 写 stderr）；error 事件写 stderr/JSON 并使失败退出码非 0；接 `onProtocolFallback`/`onNativeOk` 持久化能力 | runner, providers, approval-json, protocol-mode, config/store, event-stream |
+| src/headless.ts | `--ui json` / 非 TTY plain 的无线程 TUI 运行器；默认写 `metadata` 级 session log（`FASTCODE_HEADLESS_SESSION_LOG=redacted|full|off` 可选；`1` 映射 redacted），frame 与 log 共享 session_id；NDJSON 由 `agent/event-stream.ts` 统一信封（v/seq/ts/session_id/turn）、reasoning/tool_call/tool_result/egress_denied/gate/notice（plain 写 stderr）；error 事件写 stderr/JSON 并使失败退出码非 0；接 `onProtocolFallback`/`onNativeOk` 持久化能力 | runner, providers, approval-json, protocol-mode, config/store, event-stream |
 | src/agent/event-stream.ts | `EventStream` 统一 NDJSON 信封与 `serializeAgentEvent`；reasoning 帧；session_id/turn；TUI 直接消费 AgentEvent，JSON 消费本序列化器 | runner（type）、approval-json |
 | src/agent/limits.ts | 边产边截断的工具输出缓冲；`toolMessageLimit`/`boundToolMessage` 作为单条 tool 消息硬上限 | 无 |
 | src/agent/stream.ts | runStream：idle 超时、retryStream、incomplete；语义折叠委托 StreamAssembler；`capabilities.retryable:false` 时不重放 | lib/net, types, stream-events |
@@ -145,8 +145,10 @@
 | src/runtime/task.ts | `runTask()` + `TaskHandle` 公共封装：同步校验、RunConfig→内部 options、事件 pump、wait/stop、事实落盘、shell 收尾；不改 `runAgent` | agent/runner, public/types, runtime/error-map, config/store, providers, session/log, session/instructions, agent/shell-session |
 | src/lib.ts | 对外库入口：re-export `public/types` + `runTask`；不 import `src/index.ts`（CLI 入口） | public/types, runtime/task |
 | src/hooks/hook-host.ts | H1 hook 契约骨架：HookEvent / HookResult / HOOK_TIMEOUT_SOFT=1500 / HOOK_TIMEOUT_HARD=3000；无 spawn/IPC | agent/runner（仅类型） |
-| src/hooks/dispatch.ts | H1a-1/H1a-2/H1b/H1c hook host 管理：lazy start、NDJSON、env allowlist、崩溃/超时、stop；TUI warm host + mtime 签名；runTask + headless/TUI（CLI `FASTCODE_HOOKS`）接线 | hooks/hook-host, config/paths, lib/child-env, agent/runner（仅类型） |
+| src/hooks/dispatch.ts | H1a-1/H1a-2/H1b/H1c hook host 管理：lazy start、NDJSON、env allowlist、崩溃/超时、stop；dispatch 前 `redactDeep(event.event)`；TUI warm host + mtime 签名；runTask + headless/TUI（CLI `FASTCODE_HOOKS`）接线 | hooks/hook-host, config/paths, lib/child-env, agent/policy/sensitive, agent/runner（仅类型） |
 | src/hooks/hook-host-runner.ts | H1a-1 子进程 host：加载 hooks、NDJSON、hook stdout 重定向、软超时；被 spawn，不被主进程 import | 无（仅 Node 内置） |
+
+> **H2/H3 边界**：`src/config/paths.ts` 的 `sessions/` 是 `logPath` 权威位置，`state/` 预留且不创建；`runAgent`（执行引擎）/`runTask`（编排）/消费者边界见 `docs/ARCHITECTURE.md` §13、`docs/SDK.md`、`CONTRIBUTING.md`。H1 hooks 默认关，不改变这些路径与依赖。
 
 ## 基础层
 

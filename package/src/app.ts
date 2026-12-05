@@ -42,7 +42,7 @@ import { buildPluginsPrompt } from "./plugins/manager.js";
 import { buildSkillsPrompt } from "./skills/manager.js";
 import { createSessionLog, latestUnclosedSession, loggingEnabled, openSessionLog, readSession, staleSummaryRefs } from "./session/log.js";
 import { saveRawOutput } from "./session/raw-output.js";
-import { redactSensitive } from "./agent/policy/sensitive.js";
+import { redactDeep, redactSensitive } from "./agent/policy/sensitive.js";
 import { resumeSession } from "./session/projection.js";
 import { applyPlan, applyRevert } from "./session/actions.js";
 import { discoverInstructions, formatInstructionPrompt } from "./session/instructions.js";
@@ -100,6 +100,12 @@ function streamErrorMessage(message, provider, model) {
     }
     return `Error: ${message}`;
 }
+export function ctrlCConfirmDecision(firstAt: number | null, now: number, windowMs: number): { quit: boolean; firstAt: number | null } {
+    if (firstAt !== null && now - firstAt <= windowMs)
+        return { quit: true, firstAt: null };
+    return { quit: false, firstAt: now };
+}
+
 export const App = ({ initialPrompt, resume, ui = "tty", longRun = false }) => {
     const { exit } = useApp();
     const startupRef = useRef(null);
@@ -271,10 +277,30 @@ export const App = ({ initialPrompt, resume, ui = "tty", longRun = false }) => {
         if (item)
             request.onSelect(item.value, item);
     }, []);
+    const confirmCtrlCExit = () => {
+        const next = ctrlCConfirmDecision(ctrlCFirstAtRef.current, Date.now(), CTRL_C_CONFIRM_WINDOW_MS);
+        ctrlCFirstAtRef.current = next.firstAt;
+        if (next.quit) {
+            pushSystem("Saving session and exiting...");
+            void quitCleanly();
+            return true;
+        }
+        pushSystem(`Press Ctrl+C again within ${Math.round(CTRL_C_CONFIRM_WINDOW_MS / 1000)}s to quit.`);
+        return false;
+    };
     // Esc cancels streaming. Double Ctrl+C quits.
     useInput((inputChar, key) => {
         if (picker) {
-            if (key.escape || (key.ctrl && inputChar === "c")) {
+            if (key.escape) {
+                ctrlCFirstAtRef.current = null;
+                const onCancel = picker.onCancel;
+                setPicker(null);
+                onCancel?.();
+                return;
+            }
+            if (key.ctrl && inputChar === "c") {
+                if (confirmCtrlCExit())
+                    return;
                 const onCancel = picker.onCancel;
                 setPicker(null);
                 onCancel?.();
@@ -301,7 +327,9 @@ export const App = ({ initialPrompt, resume, ui = "tty", longRun = false }) => {
             }
             return;
         }
-        if (key.escape || (key.ctrl && inputChar === "c" && (approvalFeedbackRef.current || plainApprovalRef.current || pendingLogin))) {
+        if (key.ctrl && inputChar === "c" && (approvalFeedbackRef.current || plainApprovalRef.current || pendingLogin)) {
+            if (confirmCtrlCExit())
+                return;
             if (approvalFeedbackRef.current) {
                 approvalFeedbackRef.current.cancel();
                 return;
@@ -317,9 +345,24 @@ export const App = ({ initialPrompt, resume, ui = "tty", longRun = false }) => {
                 pushSystem("Model configuration cancelled. Existing settings were not changed.");
                 return;
             }
-            if (abortRef.current) {
-                abortRef.current.abort();
-                abortRef.current = null;
+            return;
+        }
+        if (key.escape && (approvalFeedbackRef.current || plainApprovalRef.current || pendingLogin)) {
+            ctrlCFirstAtRef.current = null;
+            if (approvalFeedbackRef.current) {
+                approvalFeedbackRef.current.cancel();
+                return;
+            }
+            if (plainApprovalRef.current) {
+                plainApprovalRef.current.cancel();
+                return;
+            }
+            if (pendingLogin) {
+                modelSetupIdRef.current += 1;
+                setPendingLogin(null);
+                setInput("");
+                pushSystem("Model configuration cancelled. Existing settings were not changed.");
+                return;
             }
             return;
         }
@@ -1087,22 +1130,25 @@ export const App = ({ initialPrompt, resume, ui = "tty", longRun = false }) => {
                         lastRawFact = ev.text;
                         sessionRef.current.append({
                             type: "assistant_raw",
-                            content: ev.text,
-                            toolCalls: ev.toolCalls,
-                            ...(ev.reasoning ? { reasoning: ev.reasoning } : {}),
+                            ...redactDeep({
+                                content: ev.text,
+                                toolCalls: ev.toolCalls,
+                                ...(ev.reasoning ? { reasoning: ev.reasoning } : {}),
+                            }),
                         });
                         break;
                     case "assistant_text":
-                        pushSystem(ev.text);
+                        pushSystem(redactSensitive(ev.text).text);
                         break;
                     case "tool_call":
-                        sessionRef.current.append({ type: "tool_call", id: ev.id, tool: ev.call.tool, args: ev.call, native: Boolean(ev.native) });
+                        sessionRef.current.append({ type: "tool_call", id: ev.id, tool: ev.call.tool, args: redactDeep(ev.call), native: Boolean(ev.native) });
                         setStreamPhase("tool");
                         setAgentActivity(t("activity.coding", { tool: ev.call.tool }));
-                        pushSystem(`Running tool: \`${ev.call.tool}\`\n\n\`\`\`json\n${JSON.stringify(ev.call, null, 2)}\n\`\`\``);
+                        pushSystem(`Running tool: \`${ev.call.tool}\`\n\n\`\`\`json\n${redactSensitive(JSON.stringify(ev.call, null, 2)).text}\n\`\`\``);
                         break;
                     case "tool_result": {
-                        toolResultsRef.current.set(ev.id, { output: ev.output, diffs: ev.diffs });
+                        const safeOutput = redactSensitive(ev.output).text;
+                        toolResultsRef.current.set(ev.id, { output: safeOutput, diffs: ev.diffs });
                         const collection = ev.rawOutput && sessionRef.current?.file
                             ? saveRawOutput(sessionRef.current.file, sessionRef.current.nextSeq(), ev.rawOutput, ev.droppedChars)
                             : undefined;
@@ -1111,7 +1157,7 @@ export const App = ({ initialPrompt, resume, ui = "tty", longRun = false }) => {
                             id: ev.id,
                             tool: ev.call.tool,
                             ok: ev.ok,
-                            output: redactSensitive(ev.output).text,
+                            output: safeOutput,
                             sideEffects: ev.sideEffects,
                             ...(ev.code ? { code: ev.code } : {}),
                             ...(ev.hint ? { hint: ev.hint } : {}),
@@ -1136,13 +1182,13 @@ export const App = ({ initialPrompt, resume, ui = "tty", longRun = false }) => {
                         });
                         const editTool = ["apply_patch", "write_file", "append_file", "replace_in_file"].includes(String(ev.call.tool));
                         const collapsed = stableUi && !expanded && !editTool && !ev.diffs?.length;
-                        const body = collapsed ? collapseToolOutput(ev.output) : ev.output;
+                        const body = collapsed ? collapseToolOutput(safeOutput) : safeOutput;
                         const hint = collapsed ? "\n\n_(output collapsed; /expand to show full output)_" : "";
                         const diffDetail = config.diffPreview !== false && ev.diffs?.length
-                            ? formatDiffPreview(ev.diffs.map((diff) => ({
+                            ? redactSensitive(formatDiffPreview(ev.diffs.map((diff) => ({
                                 path: diff.path,
                                 unified: diff.unified ?? `--- a/${diff.path}\n+++ b/${diff.path}\n@@\n-${diff.oldText}\n+${diff.newText}`,
-                            })), 80)
+                            })), 80)).text
                             : "";
                         const diffInfo = config.diffPreview !== false && ev.diffs?.length
                             ? `\n\n_diff: ${ev.diffs.length} file(s)_`
@@ -1186,7 +1232,7 @@ export const App = ({ initialPrompt, resume, ui = "tty", longRun = false }) => {
                         break;
                     }
                     case "notice":
-                        pushSystem(ev.text);
+                        pushSystem(redactSensitive(ev.text).text);
                         break;
                     case "checkpoint":
                         sessionRef.current.append({
@@ -1214,10 +1260,10 @@ export const App = ({ initialPrompt, resume, ui = "tty", longRun = false }) => {
                             idRef.current += 1;
                             const finalId = idRef.current;
                             if (ev.finalText !== lastRawFact)
-                                sessionRef.current.append({ type: "assistant_raw", content: ev.finalText });
+                                sessionRef.current.append({ type: "assistant_raw", content: redactSensitive(ev.finalText).text });
                             setTranscript((prev) => [
                                 ...prev,
-                                { id: finalId, role: "assistant", content: ev.finalText, markdown: true },
+                                { id: finalId, role: "assistant", content: redactSensitive(ev.finalText).text, markdown: true },
                             ]);
                         }
                         break;

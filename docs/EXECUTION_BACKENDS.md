@@ -117,3 +117,9 @@ stdin 一行：
 - 是否允许外部 CLI 自执行工具（当前明确不允许）。
 - 外部模型目录（在线模型目录 + 本地缓存）与窗口元数据。
 - 会话续接 id 绑定、usage 缺失时的预算估算、子进程隔离目录。
+
+## 10. H1 hooks 与 headless/TUI
+
+- `runTask` / `headless` / TUI 在 run 前 `startHookHost`、收尾 `stopHookHost`；CLI 用 `FASTCODE_HOOKS=1`，SDK 用 `RunOptions.enableHooks`，默认关。
+- hook host 是独立子进程，不影响 stdio provider 的 NDJSON 通道；hook stdout 重定向到 host stderr，不污染 CLI stdout。
+- H2 `logPath` 仍固定 `sessions/<id>.jsonl`；hooks 不改变会话落盘位置。H3 的 `runAgent`/`runTask` 边界见 `ARCHITECTURE.md` §13。

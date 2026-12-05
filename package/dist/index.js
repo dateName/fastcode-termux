@@ -14,7 +14,7 @@ async function main() {
         return;
     if (cli.ui === "json") {
         if (!cli.prompt) {
-            console.error("--ui json requires a prompt: fastcode --ui json \"<prompt>\"");
+            console.error("--ui json requires a prompt: fastcode --ui json -p \"<prompt>\"");
             process.exit(1);
         }
         const { runHeadless } = await import("./headless.js");
@@ -27,7 +27,7 @@ async function main() {
             await runHeadless({ prompt: cli.prompt, ui: "plain", resume: cli.resume, longRun: cli.longRun });
             return;
         }
-        console.error("FastCode TUI requires a TTY. Use `fastcode --ui plain|json \"<prompt>\"` for pipe mode.");
+        console.error("FastCode TUI requires a TTY. Use `fastcode --ui plain|json -p \"<prompt>\"` for pipe mode.");
         process.exit(1);
     }
     // Lazy-load Ink so subcommands don't pay the React boot cost.

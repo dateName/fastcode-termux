@@ -1,7 +1,7 @@
 # 开发日志（DEVLOG）
 
 > 项目：fastcode-termux（`dateName/fastcode-termux`）
-> 当前开发线：**0.1.9-beta.2**（基于 0.1.8 + P4–P9 harness；已推送并发布 GitHub prerelease，npm 未发布；npm `latest` 仍为 0.1.8，`beta` 见 npm）；历史条目中的 0.1.6-beta / 0.1.8-beta.0 / 0.1.8-beta.1 / 0.1.8-beta.2 / 0.1.8-beta.3 / 0.1.8-beta.4 保持不变
+> 当前开发线：**0.1.9-beta.3**（基于 0.1.8 + P4–P9 harness；工作树未提交/未发布；GitHub prerelease 仍为 v0.1.9-beta.2；npm `latest` 仍为 0.1.8，`beta` 见 npm）；历史条目中的 0.1.6-beta / 0.1.8-beta.0 / 0.1.8-beta.1 / 0.1.8-beta.2 / 0.1.8-beta.3 / 0.1.8-beta.4 保持不变
 > 基线提交：`43c8835`（0.1.6 交接基线）
 > 本轮工程改造：`630eae3`、`0bedcb5`、`05f833d`、`1e746cc`（2026-10-23）
 > 适用平台：Termux / Android、Linux、macOS、Windows
@@ -930,3 +930,60 @@ node scripts/verify-artifacts.mjs # 5 guard markers in cli.js + guards.js, bundl
 ### 回滚
 
 - 按 P1–P7 分阶段改动；可整体回退到 main `0c2ab21`。未 commit、未 push。
+
+## 2026-11-27 · H1 / H2 / H3 与 0.1.9-beta.2
+
+- **H1 hooks**：`runTask`（`RunOptions.enableHooks`）与 headless/TUI（CLI `FASTCODE_HOOKS`，默认关）共用子进程 host；env allowlist、软 1500ms/硬 3000ms、失败不阻断 run；TUI 保持 warm host，按 `name:mtimeMs:size` 复用，文件变化重启。
+- **H1a-3/H1c**：runTask 9 条 + headless CLI 2 条 + H1a-2 mtime 2 条，共 13 条 hook tests；H1c hook-enabled TUI pty 与默认关 TUI pty 均通过（计数见 `docs/VERIFICATION_BASELINE.md`）。
+- **H2**：`logPath = <FASTCODE_HOME>/sessions/<id>.jsonl`；`logs/` 调试、`state/` 预留不创建；smoke 增 logPath 断言。
+- **H3**：`runAgent` 执行引擎 / `runTask` 编排 / CLI/TUI 消费者边界写入 `docs/ARCHITECTURE.md` §13、`docs/SDK.md`、`CONTRIBUTING.md`。
+- **发布**：`package/package.json` 0.1.9-beta.2；GitHub prerelease v0.1.9-beta.2 已发布；npm `beta` 仍为误发的 0.1.9-beta.1，beta.2 未发布到 npm。
+- **回滚**：H1 删除 hooks 模块与接线；H2/H3 只回滚文档/注释；均为独立 commit 边界。
+
+## 2026-12-05 · beta.3 前 CLI C0/C1 第一批
+
+- **X1**：meow 声明 7 个文档化 flag（`out/withKeys/full/maxChars/all/limit/force`），`allowUnknownFlags:false`；`sessions`/`show`/`config export`/`skills install` 统一读 `cli.flags`，不再从 `rest`/`args` 二次解析。
+- **X1a**：`config export --out` 写后校验文件存在；doctor backup 提示改为 config/trust，auth 明确需 `/login` 或显式 `--with-keys`。
+- **X1b**：`--with-keys`/`--force`/`--all`/`--full` 显式 boolean，`--force foo` 与 `foo --force` 等价。
+- **X2**：resume picker 用 `displayWidth`（CJK/emoji 2 列）+ `renderedRows` 计算物理行；resize 重读尺寸、`\r\x1b[0J` 清屏、先拼后截。
+- **X3**：`update` 增加 3s AbortSignal；**X4**：SemVer 预发布比较；**X7**：`/compact` 分隔符统一 `·`。
+- **验证**：新增 `scripts/cli-tests.test.mjs` 15/15；smoke 547/547；security 24/24；bundle 2,258,532（worktree，未发布）。
+- **未做**：X6/N5/N6/N7 见下条；版本未 bump beta.3。
+
+## 2026-12-05 · 38 N5/N6/N7
+
+- **N5**：`/threads 1.7` → 显式 `clamped from 1.7`；`/threads 200` → `clamped from 200`；整数正常；不再静默。
+- **N6**：picker / 审批 / 登录态 Ctrl+C 走 `ctrlCConfirmDecision`：首次取消并提示，3250ms 内第二次退出；纯函数测试；**TUI PTY 实机仍待跑**。
+- **N7**：33 号 DoD 断言修正为 `countChangedLines ≤ 2`（unified diff 改一行为 −1/+1）、1 个 hunk、不触发 >200 审批。
+- **验证**：CLI tests 18/18；smoke 547/547；security 24/24；bundle 2,259,936（worktree，未发布）。X5 见下一条。
+
+## 2026-12-05 — X5 prompt 契约（B：-p/--prompt）
+
+- **改动**：`parseCli` 新增 `-p/--prompt`；`--` 后的文本作为 prompt；裸未知首词 `exit 1`，不再 fallthrough 到 prompt。迁移提示：`fastcode "hello"` → `fastcode -p "hello"` 或 `fastcode -- hello`。
+- **文档**：`cli-main` HELP、README/README.zh、CONFIGURATION 的 CLI/TUI 示例改为 `-p`；`index.ts` 非 TTY 错误信息同步。
+- **验证**：CLI tests 20/20（新增裸未知命令、`-p`、`--` mock）；smoke 547/547（测试调用改 `-p`）；hook 13/13；security 24/24；bundle 2,260,659（worktree，未发布）。
+- **未发布**：beta.3 未 bump、未 commit、未发布。
+## 2026-12-05 — N1-05（C）：headless session log 分级，默认 metadata
+
+- **决策**：用户选择 C（默认开启 + 分级记录），默认层级 `metadata`；记录于 `DECISIONS.md` D-34。
+- **实现**：`src/headless.ts` 增加 `headlessLogLevelFromEnv()`、`metadataEntry()`、`redactDeep()`；默认 `metadata`，可选 `off`/`redacted`/`full`；`1`/`on` 兼容映射 `redacted`，`full` 仅显式。
+- **行为**：metadata 省略 `content/output/rawOutput/args/hint/text/reason/target/oldText/newText/unified`，保留事实/计数；redacted 对事件字符串递归脱敏；full 保留完整输出。
+- **回归**：CLI tests 21/21（新增默认 metadata、redacted、full、off）；smoke 547/547；hook 13/13；security 24/24；bundle 2,261,779。
+- **边界**：只收口 headless session 默认记录；stdout、模型请求、TUI 显示、hooks 仍属 N1 剩余出口；未 commit/bump/发布。
+## 2026-12-05 — N1 display hardening（headless stdout + TUI 工具结果）
+
+- **改动**：`headless.ts` 在 NDJSON frame/notice/gate emit 前 `redactDeep`，plain 文本用 `redactSensitive`；`app.ts` 的 `safeOutput` 统一用于 tool_result session、屏幕显示、`toolResultsRef`、diff 预览，tool_call 显示参数也脱敏。
+- **验证**：CLI tests 21/21（新增 stdout 无合成 key 断言）；smoke 547/547；hook 13/13；security 24/24；bundle 2,261,819。
+- **仍开放**：模型请求、hooks、TUI `tool_call.args`/`assistant_raw`/assistant 屏显、历史明文；未 commit/bump/发布。
+## 2026-12-05 — N1 model/hook/TUI residual hardening
+
+- **改动**：runner 的模型 history 使用 `redactSensitive`；hooks dispatch 使用 `redactDeep(event.event)`；TUI `tool_call.args`、`assistant_raw`、assistant 文本与 final 显示改为脱敏/safeOutput。
+- **验证**：CLI tests 21/21；smoke 547/547；hook 13/13；security 24/24；bundle 2,261,977；parity `allMessageContentHasSecret=false`；hook `outputHasSecret=false`。
+- **仍开放**：TUI streaming assistant、diffs 缓存、`full` session、历史明文、规则缺口、Collection/unknown、stdio stderr。
+- **未 commit/bump/发布。**
+## 2026-12-05 — I18N help 补全
+
+- **改动**：`src/i18n/cli-help.ts` 提供 en/zh 完整 CLI 帮助；`-h`/`--help`/`help` 按 `FASTCODE_LANG` 输出；`/help` 的斜杠命令描述新增中文表（`src/i18n/commands.ts`），缺失项回退英文。
+- **覆盖**：命令用法、选项、数据目录、API key 环境变量、审批 UI；35 个斜杠命令描述。
+- **验证**：CLI tests 22/22（新增 zh/en `-h` 与 `/help` 中文描述断言）；smoke 547/547；hook 13/13；security 24/24；bundle 2,270,613。
+- **边界**：provider/model/doctor 等非帮助类命令输出仍以英文为主；未 commit/bump/发布。

@@ -17,76 +17,73 @@ import { PROVIDERS, getProvider } from "./providers/index.js";
 import { collectDiagnostics, formatDiagnostics } from "./lib/diagnostics.js";
 import { probeConnectivity } from "./lib/http.js";
 import { copyFileSync, existsSync, readFileSync, statSync } from "node:fs";
-import { latestSessionFile, listSessions, projectionPath, readSession, resolveResumeFile, resolveSessionFile } from "./session/log.js";
+import { inspectSession, latestSessionFile, listSessions, projectionPath, resolveResumeFile, resolveSessionFile } from "./session/log.js";
 import { readProjection, sessionMetaFromFile } from "./session/projection.js";
 import { buildProvenance } from "./session/provenance.js";
 import { forgetToolApproval, listToolApprovals, listTrusted, trustProject, untrustProject } from "./config/trust.js";
 import { isValidModelId } from "./commands/model.js";
 import { toolCatalogHash } from "./agent/registry.js";
+import { getLocale } from "./i18n/index.js";
+import { cliHelp } from "./i18n/cli-help.js";
 const NL = String.fromCharCode(10);
-const HELP = [
-    "",
-    "  FastCode — multi-LLM TUI coding assistant",
-    "",
-    "  Usage",
-    "    $ fastcode                       Launch the TUI",
-    "    $ fastcode \"explain this repo\"   Launch the TUI with an initial prompt",
-    "    $ fastcode help                  Show this help",
-    "",
-    "  Model & provider (no TUI needed)",
-    "    $ fastcode provider              List providers",
-    "    $ fastcode provider <id> [model] Set the default provider (model required if none is known)",
-    "    $ fastcode model                 List models for the current provider",
-    "    $ fastcode model <id>            Set the default model",
-    "    $ fastcode config                Print config file and data paths",
-    "    $ fastcode config path           Print just the config file path",
-    "    $ fastcode config export [--out <file>] [--with-keys]",
-    "    $ fastcode config import <file>  Restore config/auth/trust/model-meta",
-    "    $ fastcode sessions              List saved sessions (--all, --limit N)",
-    "    $ fastcode sess                  Alias for sessions / ls",
-    "    $ fastcode sessions show <id>    Print a saved session (--full, --max-chars N)",
-    "    $ fastcode resume [id|latest]    Resume; omit id to pick from a list",
-    "",
-    "  Trust (first-run safety)",
-    "    $ fastcode trust [dir]           Trust a folder (enables agent tools)",
-    "    $ fastcode untrust [dir]         Revoke trust for a folder",
-    "    $ fastcode trusted               List trusted folders and remembered approvals",
-    "    $ fastcode trust --forget <key>  Revoke one remembered approval",
-    "",
-    "  Skills & maintenance",
-    "    $ fastcode skills list           Print installed skills",
-    "    $ fastcode skills install <id> [--force]  Install a skill from the registry",
-    "    $ fastcode skills uninstall <id> Remove an installed skill",
-    "    $ fastcode skills search <q>     Search the registry",
-    "    $ fastcode doctor                Environment diagnostics (Termux/mobile)",
-    "    $ fastcode doctor --net          Also probe registry connectivity",
-    "    $ fastcode doctor --backup-check Check config/auth/trust/model-meta backups",
-    "    $ fastcode update                Check for a newer release",
-    "",
-    "  Options",
-    "    --long-run, --full-access   Long-run mode: turns=9999, anchor 30000 chars;\n                                 does NOT disable egress/trust/sandbox/approval",
-    "    --cost-cap <USD>            Process-local cost cap (default: unlimited)",
-    "    --version, -v   Show version",
-    "    --help, -h      Show this help",
-    "",
-    "  Data directory (default ~/.fastcode, override with FASTCODE_HOME):",
-    "    config.json       provider, model, theme, agent mode, enabled skills/plugins, egress",
-    "    auth.json         API keys only, separate file (chmod 0600)",
-    "    trusted.json      trusted folders + remembered tool approvals",
-    "    model-meta.json   optional model context / charsPerToken overrides",
-    "    skills/           installed SKILL.md folders",
-    "    plugins/          always-active plugin packs",
-    "    sessions/         JSONL history + <id>.projection.json",
-    "    cache/ + logs/    caches and debug logs (safe to delete)",
-    "",
-    "  API keys may also come from ENV (DEEPSEEK_API_KEY, ANTHROPIC_API_KEY,",
-    "  OPENAI_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY, GROQ_API_KEY,",
-    "  MISTRAL_API_KEY, XAI_API_KEY, MOONSHOT_API_KEY, ZHIPUAI_API_KEY,",
-    "  DASHSCOPE_API_KEY) or from /login inside the TUI.",
-    "",
-    "  Approval UI:  --ui tty|native|plain|json   (default tty)",
-    "",
-].join(NL);
+function isWideCodePoint(cp: number): boolean {
+    return (cp >= 0x1100 && cp <= 0x115f) ||
+        cp === 0x2329 || cp === 0x232a ||
+        (cp >= 0x2e80 && cp <= 0xa4cf && cp !== 0x303f) ||
+        (cp >= 0xac00 && cp <= 0xd7a3) ||
+        (cp >= 0xf900 && cp <= 0xfaff) ||
+        (cp >= 0xfe10 && cp <= 0xfe19) ||
+        (cp >= 0xfe30 && cp <= 0xfe6f) ||
+        (cp >= 0xff00 && cp <= 0xff60) ||
+        (cp >= 0xffe0 && cp <= 0xffe6) ||
+        (cp >= 0x1f300 && cp <= 0x1faff) ||
+        (cp >= 0x20000 && cp <= 0x3fffd);
+}
+
+function isZeroWidthCodePoint(cp: number): boolean {
+    return cp === 0x200d ||
+        (cp >= 0x0300 && cp <= 0x036f) ||
+        (cp >= 0x1ab0 && cp <= 0x1aff) ||
+        (cp >= 0x1dc0 && cp <= 0x1dff) ||
+        (cp >= 0x20d0 && cp <= 0x20ff) ||
+        (cp >= 0xfe00 && cp <= 0xfe0f) ||
+        (cp >= 0xfe20 && cp <= 0xfe2f);
+}
+
+export function displayWidth(text: string): number {
+    const stripped = text.replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, "");
+    let width = 0;
+    for (const ch of stripped) {
+        const cp = ch.codePointAt(0)!;
+        if (cp === 0x0a || cp === 0x0d || cp < 0x20 || (cp >= 0x7f && cp < 0xa0))
+            continue;
+        if (isZeroWidthCodePoint(cp))
+            continue;
+        width += isWideCodePoint(cp) ? 2 : 1;
+    }
+    return width;
+}
+
+function truncateDisplay(text: string, maxWidth: number): string {
+    if (maxWidth <= 0)
+        return "";
+    let out = "";
+    let width = 0;
+    for (const ch of text) {
+        const next = displayWidth(ch);
+        if (width + next > maxWidth)
+            break;
+        out += ch;
+        width += next;
+    }
+    return out;
+}
+
+export function renderedRows(lines: string[], columns: number): number {
+    const cols = Math.max(1, columns);
+    return lines.reduce((sum, line) => sum + Math.max(1, Math.ceil(displayWidth(line) / cols)), 0);
+}
+
 export async function chooseSession(
     sessions: any[],
     io: { stdin?: any; stdout?: any } = {},
@@ -101,34 +98,37 @@ export async function chooseSession(
         return sessions[0].id;
     return await new Promise<string | undefined>((resolve) => {
         const wasRaw = Boolean(stdin.isRaw);
-        const windowSize = 10;
-        const width = Math.max(40, stdout.columns ?? 80);
+        let windowSize = 10;
         let index = 0;
-        let renderedLines = 0;
+        let rowsUsed = 0;
         let finished = false;
         const start = () => Math.max(0, Math.min(index - Math.floor(windowSize / 2), Math.max(0, sessions.length - windowSize)));
         const label = (entry: any) => {
             const model = entry.model ? "  " + entry.model : "";
             const cwd = entry.cwd ? "  " + entry.cwd : "";
-            return (entry.id + "  " + entry.messages + " msgs  " + entry.modified + model + cwd).slice(0, width - 2);
+            return entry.id + "  " + entry.messages + " msgs  " + entry.modified + model + cwd;
         };
         const render = () => {
-            if (renderedLines > 0)
-                stdout.write("\x1b[" + renderedLines + "A");
-            stdout.write("\x1b[0J");
+            const columns = Math.max(40, stdout.columns ?? 80);
+            const rows = Math.max(1, stdout.rows ?? 24);
+            windowSize = Math.max(1, Math.min(10, rows - 6));
+            if (rowsUsed > 0)
+                stdout.write("\r\x1b[" + rowsUsed + "A");
+            stdout.write("\r\x1b[0J");
             const first = start();
             const visible = sessions.slice(first, first + windowSize);
             const lines = [
                 "Resume a session",
                 ...visible.map((entry, offset) => {
                     const selected = first + offset === index;
-                    return (selected ? "❯ " : "  ") + (offset + 1) + ". " + label(entry);
+                    const line = (selected ? "❯ " : "  ") + (offset + 1) + ". " + label(entry);
+                    return truncateDisplay(line, columns - 1);
                 }),
                 "",
-                "  ↑/↓ select · 1-9 jump · Enter resume · Esc cancel",
+                truncateDisplay("  ↑/↓ select · 1-9 jump · Enter resume · Esc cancel", columns - 1),
             ];
             stdout.write(lines.join(NL) + NL);
-            renderedLines = lines.length;
+            rowsUsed = renderedRows(lines, columns);
         };
         const cleanup = () => {
             stdin.removeListener("keypress", onKey);
@@ -186,17 +186,18 @@ export async function parseCli(): Promise<any> {
     // here so every documented spelling prints the same formatted help.
     const argv = process.argv.slice(2);
     if (argv.includes("-h") || argv.includes("--help") || argv[0] === "help") {
-        console.log(HELP);
+        console.log(cliHelp(getLocale()));
         return { done: true };
     }
     if (argv.includes("-v") || argv.includes("--version")) {
         console.log(readPackageMeta().version);
         return { done: true };
     }
-    const cli = meow(HELP, {
+    const cli = meow(cliHelp(getLocale()), {
         importMeta: import.meta,
         flags: {
             version: { type: "boolean", shortFlag: "v" },
+            prompt: { type: "string", shortFlag: "p" },
             ui: { type: "string", default: "tty" },
             forget: { type: "string" },
             net: { type: "boolean", default: false },
@@ -204,7 +205,15 @@ export async function parseCli(): Promise<any> {
             fullAccess: { type: "boolean", default: false },
             longRun: { type: "boolean", default: false },
             costCap: { type: "string" },
+            out: { type: "string" },
+            withKeys: { type: "boolean", default: false },
+            full: { type: "boolean", default: false },
+            maxChars: { type: "string" },
+            all: { type: "boolean", default: false },
+            limit: { type: "string" },
+            force: { type: "boolean", default: false },
         },
+        allowUnknownFlags: false,
         autoHelp: true,
         autoVersion: true,
     });
@@ -224,9 +233,30 @@ export async function parseCli(): Promise<any> {
         console.error("Unknown --ui mode: " + uiMode + " (use tty, native, plain, or json)");
         process.exit(1);
     }
-    // First positional dictates the sub-command. Anything else is a prompt.
+    const separatorIndex = argv.indexOf("--");
+    const afterSeparator = separatorIndex >= 0 ? argv.slice(separatorIndex + 1).join(" ").trim() : "";
+    const explicitPrompt = typeof cli.flags.prompt === "string"
+        ? cli.flags.prompt
+        : afterSeparator || undefined;
+    if (explicitPrompt !== undefined) {
+        if (explicitPrompt.trim().length === 0) {
+            console.error("Usage: fastcode -p \"<prompt>\" (or fastcode -- <prompt>)");
+            process.exit(1);
+        }
+        return { prompt: explicitPrompt, done: false, ui: uiMode, longRun };
+    }
+    // First positional must be a known sub-command; prompts need -p/--prompt or --.
     const [rawFirst, ...rest] = cli.input;
     const first = rawFirst === "sess" || rawFirst === "ls" ? "sessions" : rawFirst;
+    const knownCommands = new Set([
+        "provider", "model", "config", "sessions", "resume",
+        "trust", "untrust", "trusted", "skills", "doctor", "update",
+    ]);
+    if (first !== undefined && !knownCommands.has(first)) {
+        console.error("Unknown command: " + rawFirst);
+        console.error("Run `fastcode --help` for usage, or `fastcode -p \"<prompt>\"` to start a chat.");
+        process.exit(1);
+    }
     if (first === "provider") {
         const cfg = loadConfig();
         const paths = getPaths();
@@ -311,18 +341,20 @@ export async function parseCli(): Promise<any> {
             return { done: true };
         }
         if (rest[0] === "export") {
-            const outIndex = rest.indexOf("--out");
-            const out = outIndex >= 0 ? rest[outIndex + 1] : undefined;
-            const data = buildConfigExport(paths, { withKeys: rest.includes("--with-keys") });
+            const out = typeof cli.flags.out === "string" ? cli.flags.out : undefined;
+            const withKeys = cli.flags.withKeys === true;
+            const data = buildConfigExport(paths, { withKeys });
             const text = JSON.stringify(data, null, 2);
             if (out) {
                 writeFileSync(out, text + "\n", { encoding: "utf8", mode: 0o600 });
+                if (!existsSync(out))
+                    throw new Error("config export failed: " + out + " was not created");
                 console.log("Exported config to " + out);
             }
             else {
                 console.log(text);
             }
-            if (rest.includes("--with-keys"))
+            if (withKeys)
                 console.error("[fastcode] warning: export contains API keys; protect the file.");
             return { done: true };
         }
@@ -383,17 +415,21 @@ export async function parseCli(): Promise<any> {
                 console.error("No such session: " + rest[1]);
                 process.exit(1);
             }
-            const full = rest.includes("--full");
+            const full = cli.flags.full === true;
             const maxChars = (() => {
-                const index = rest.indexOf("--max-chars");
-                const value = index >= 0 ? Number(rest[index + 1]) : 2000;
+                const value = cli.flags.maxChars === undefined ? 2000 : Number(cli.flags.maxChars);
                 return Number.isFinite(value) && value > 0 ? Math.floor(value) : 2000;
             })();
             const clip = (value: unknown) => {
                 const text = String(value ?? "");
                 return full || text.length <= maxChars ? text : text.slice(0, maxChars) + "...";
             };
-            const entries = readSession(idOrFile);
+            const inspection = inspectSession(idOrFile);
+            if (inspection.status === "corrupt") {
+                console.error("[fastcode] session corrupt: " + inspection.reason);
+                process.exit(1);
+            }
+            const entries = inspection.entries;
             for (const entry of entries) {
                 if (entry.type === "message")
                     console.log("[" + entry.role + "] " + clip(entry.content));
@@ -425,9 +461,8 @@ export async function parseCli(): Promise<any> {
             return { done: true };
         }
         console.log("Sessions (newest first):");
-        const showAll = rest.includes("--all");
-        const limitIndex = rest.indexOf("--limit");
-        const limit = showAll ? all.length : Math.max(1, limitIndex >= 0 ? Number(rest[limitIndex + 1]) || 20 : 20);
+        const showAll = cli.flags.all === true;
+        const limit = showAll ? all.length : Math.max(1, Number(cli.flags.limit) || 20);
         for (const entry of all.slice(0, limit)) {
             const cwd = entry.cwd ? "   " + entry.cwd : "";
             const model = entry.model ? "   " + entry.model : "";
@@ -540,8 +575,8 @@ export async function parseCli(): Promise<any> {
                 process.exit(1);
             }
             const cfg = loadConfig();
-            const force = args.includes("--force");
-            const spec = args.filter((a) => a !== "--force").join(" ");
+            const force = cli.flags.force === true;
+            const spec = args.join(" ");
             const skill = await installSkill(spec, { registry: cfg.skillsRegistry, force });
             console.log("Installed " + skill.name + " -> " + skill.path);
             return { done: true };
@@ -596,7 +631,8 @@ export async function parseCli(): Promise<any> {
                 if (present && label === "auth" && process.platform !== "win32" && mode !== "0600")
                     console.log("    fix: chmod 600 " + file);
             }
-            console.log("  backups     run `fastcode config export --out <file>` before manual edits");
+            console.log("  backups     run `fastcode config export --out <file>` for config/trust");
+            console.log("              auth keys need /login; --with-keys export is explicit and sensitive");
             return { done: true };
         }
         if (cli.flags.net === true) {
@@ -610,17 +646,48 @@ export async function parseCli(): Promise<any> {
         console.log(await updateReport());
         return { done: true };
     }
-    // No sub-command → treat all positionals as the initial prompt.
-    const prompt = cli.input.length > 0 ? cli.input.join(" ") : undefined;
-    return prompt ? { prompt, done: false, ui: uiMode, longRun } : { done: false, ui: uiMode, longRun };
+    // No sub-command and no explicit prompt → launch the TUI without input.
+    return { done: false, ui: uiMode, longRun };
 }
-function compareVersions(a, b) {
-    const pa = a.split(".").map((n) => parseInt(n, 10) || 0);
-    const pb = b.split(".").map((n) => parseInt(n, 10) || 0);
-    for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
-        const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+export function compareVersions(a, b) {
+    const parse = (value: string) => {
+        const raw = value.trim().replace(/^v/, "").split("+")[0];
+        const dash = raw.indexOf("-");
+        const core = dash >= 0 ? raw.slice(0, dash) : raw;
+        const pre = dash >= 0 ? raw.slice(dash + 1).split(".") : [];
+        return {
+            core: core.split(".").map((part) => parseInt(part, 10) || 0),
+            pre,
+        };
+    };
+    const pa = parse(a);
+    const pb = parse(b);
+    for (let i = 0; i < Math.max(pa.core.length, pb.core.length); i += 1) {
+        const d = (pa.core[i] ?? 0) - (pb.core[i] ?? 0);
         if (d !== 0)
             return d > 0 ? 1 : -1;
+    }
+    if (pa.pre.length === 0 && pb.pre.length > 0)
+        return 1;
+    if (pb.pre.length === 0 && pa.pre.length > 0)
+        return -1;
+    for (let i = 0; i < Math.max(pa.pre.length, pb.pre.length); i += 1) {
+        if (pa.pre[i] === undefined)
+            return -1;
+        if (pb.pre[i] === undefined)
+            return 1;
+        const an = /^\d+$/.test(pa.pre[i]);
+        const bn = /^\d+$/.test(pb.pre[i]);
+        if (an && bn) {
+            const d = Number(pa.pre[i]) - Number(pb.pre[i]);
+            if (d !== 0)
+                return d > 0 ? 1 : -1;
+            continue;
+        }
+        if (an !== bn)
+            return an ? -1 : 1;
+        if (pa.pre[i] !== pb.pre[i])
+            return pa.pre[i] > pb.pre[i] ? 1 : -1;
     }
     return 0;
 }
@@ -629,8 +696,10 @@ async function updateReport() {
     const lines = ["FastCode " + meta.version, ""];
     const registry = process.env["FASTCODE_UPDATE_REGISTRY"] ??
         "https://registry.npmjs.org/" + encodeURIComponent(meta.name) + "/latest";
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
     try {
-        const res = await fetch(registry, { headers: { accept: "application/json" } });
+        const res = await fetch(registry, { headers: { accept: "application/json" }, signal: controller.signal });
         if (!res.ok)
             throw new Error(res.status + " " + res.statusText);
         const payload: any = await res.json();
@@ -645,6 +714,9 @@ async function updateReport() {
     }
     catch (err) {
         lines.push("Could not reach the registry: " + err.message);
+    }
+    finally {
+        clearTimeout(timer);
     }
     lines.push("");
     lines.push("Update with one of:");

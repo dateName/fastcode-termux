@@ -109,6 +109,18 @@ export function redactSensitive(content: string): { text: string; redacted: numb
     return { text, redacted: matches.length };
 }
 
+/** Recursively redact strings in a plain object/array without changing its shape. */
+export function redactDeep(value: any): any {
+    if (typeof value === "string")
+        return redactSensitive(value).text;
+    if (Array.isArray(value))
+        return value.map((item) => redactDeep(item));
+    if (value && typeof value === "object") {
+        return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redactDeep(item)]));
+    }
+    return value;
+}
+
 export function detect(content: string, extraPatterns: string[] = []): SensitiveMatch[] {
     if (!content)
         return [];

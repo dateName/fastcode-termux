@@ -309,6 +309,35 @@ export function readSession(idOrFile) {
     })
         .filter(Boolean);
 }
+export function inspectSession(idOrFile) {
+    const file = resolveSessionFile(idOrFile);
+    if (!existsSync(file))
+        return { status: "missing", entries: [] };
+    let text;
+    try {
+        text = readFileSync(file, "utf8");
+    }
+    catch (err) {
+        return { status: "corrupt", entries: [], reason: "unreadable: " + String(err?.message ?? err) };
+    }
+    const lines = text.split(NL).filter((line) => line.trim().length > 0);
+    if (lines.length === 0)
+        return { status: "corrupt", entries: [], reason: "empty session file" };
+    const entries = [];
+    for (let i = 0; i < lines.length; i += 1) {
+        let parsed;
+        try {
+            parsed = JSON.parse(lines[i]);
+        }
+        catch {
+            return { status: "corrupt", entries, reason: `invalid JSON at line ${i + 1}` };
+        }
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+            return { status: "corrupt", entries, reason: `invalid entry at line ${i + 1}` };
+        entries.push(parsed);
+    }
+    return { status: "ok", entries };
+}
 export function loadSessionMessages(idOrFile) {
     return readSession(idOrFile)
         .filter((entry) => (entry.type === "message" || entry.type === "user" || entry.type === "assistant_raw") && typeof entry.content === "string")

@@ -38,10 +38,10 @@ FastCode-Termux 独立维护，面向 Termux/Android。TypeScript 源码在 `pac
 | 🧩 Agent Skills | 安装 `SKILL.md` 技能扩展行为；目录 sha256 完整性锁定，`/skills verify --confirm` 重新基线 |
 | 🧠 思考强度 | `/effort` 切换 auto/low/medium/high/max，状态栏显示当前档位 |
 | 🎨 主题 | `/theme` 切换配色 |
-| 🌐 界面语言 | 英文 / 简体中文 字符串目录（`FASTCODE_LANG=zh` 或 `config.language`）；覆盖横幅、输入框、信任确认、选择器、状态栏、活动状态、help/about 与底部统计；大部分命令输出仍为英文 |
+| 🌐 界面语言 | 英文 / 简体中文 字符串目录（`FASTCODE_LANG=zh` 或 `config.language`）；覆盖横幅、输入框、信任确认、选择器、状态栏、活动状态、`-h`/`help`、`/help` 命令描述、about 与底部统计；其余大部分命令输出仍为英文 |
 | 💰 用量统计 | 状态栏显示 token 与成本 |
 | 🤖 模型支持 | **DeepSeek / OpenAI / Anthropic**，以及 Gemini、通义千问、GLM、Kimi、Grok、OpenRouter、Ollama 等 |
-| 💾 恢复原会话 | 事实流 + `*.projection.json`；`resume` 恢复 cwd/provider/model，把中断调用标成 `INTERRUPTED`；JSONL 被剪枝后仍可用投影恢复；headless 默认写日志 |
+| 💾 恢复原会话 | 事实流 + `*.projection.json`；`resume` 恢复 cwd/provider/model，把中断调用标成 `INTERRUPTED`；JSONL 被剪枝后仍可用投影恢复；headless 默认写 `metadata` 级日志（`redacted`/`full` 可选） |
 | 🗜️ 压缩不丢决定 | `/context`、`/compact`、`/clear`；`/compact` 或 token/heap 自动压缩把决定、文件和最近几轮留在摘要里，完整历史仍按追加方式留在磁盘 |
 | 🔍 可审计 diff | 按完整文件算 diff，不用 16K 前缀冒充全文；远距改动保留为多个 hunk，大 diff 按完整 hunk 截断，`/expand <id>` 可重新打印完整输出和 diff |
 | 🛡️ 按风险审批 | 敏感路径、危险命令和大改动需要审批；支持 once/session/always，没有审批通道时失败关闭，Hard Block 不被绕过，审批事实记录来源 |
@@ -387,7 +387,7 @@ fastcode doctor
 
 | 命令 | 作用 |
 |---|---|
-| `fastcode` / `fastcode "解释这个仓库"` | 进入 TUI / 带初始问题启动 |
+| `fastcode` / `fastcode -p "解释这个仓库"` | 进入 TUI / 带初始问题启动（或 `fastcode -- <prompt>`） |
 | `fastcode --version` / `-v` / `--help` / `-h` / `help` | 版本 / 全部命令 |
 | `fastcode provider [id] [model]` / `model [id]` | 列出或设置默认 provider / 模型（provider 无已验证默认模型时需同时给 model） |
 | `fastcode config` / `config path` | 查看配置与路径 / 只打印 config.json |
@@ -401,7 +401,7 @@ fastcode doctor
 | `--long-run` / `--full-access` | 长跑模式：turns=9999、anchor 30000 字符；不关闭 egress/trust/sandbox/approval |
 | `--cost-cap <USD>` | 进程级费用上限（默认无限） |
 
-`fastcode "prompt"` 和 `resume` 会进入对话；上面的子命令本身不发送模型请求。
+`fastcode -p "prompt"`（或 `fastcode -- <prompt>`）和 `resume` 会进入对话；上面的子命令本身不发送模型请求。
 
 **TUI 斜杠命令（不发模型请求）：**
 - 配置/信息：`/help`（`/h`、`/?`） `/about`（`/version`） `/config` `/theme` `/system` `/reset` `/whoami`

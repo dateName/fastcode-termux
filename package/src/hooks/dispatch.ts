@@ -1,4 +1,4 @@
-﻿/**
+/**
  * H1 hook dispatch (H1a-1: runTask only).
  *
  * Lazy host: no hooks directory / no *.mjs / enableHooks=false => no spawn.
@@ -14,6 +14,7 @@ import readline from "node:readline";
 import type { AgentEvent } from "../agent/runner.js";
 import { getPaths } from "../config/paths.js";
 import { buildChildEnv } from "../lib/child-env.js";
+import { redactDeep } from "../agent/policy/sensitive.js";
 import { HOOK_TIMEOUT_HARD, HOOK_TIMEOUT_SOFT } from "./hook-host.js";
 import type { HookEvent } from "./hook-host.js";
 
@@ -263,7 +264,8 @@ export async function dispatchHook(event: HookEvent, ctx: HookContext = {}): Pro
     if (!host || host.closed)
         return;
     const id = host.nextId++;
-    const pending = sendAndWait(host, id, event, ctx);
+    const governed = { ...event, event: redactDeep(event.event) };
+    const pending = sendAndWait(host, id, governed, ctx);
     host.inflight.add(pending);
     pending.finally(() => host.inflight.delete(pending));
 }

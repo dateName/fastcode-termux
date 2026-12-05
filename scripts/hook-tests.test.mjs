@@ -217,7 +217,7 @@ export default async function () { appendFileSync(${JSON.stringify(marker)}, "hi
 const cli = fileURLToPath(new URL("../package/dist/cli.js", import.meta.url));
 
 async function runHeadless(env) {
-    const child = spawn(process.execPath, [cli, "--ui", "json", "hi"], {
+    const child = spawn(process.execPath, [cli, "--ui", "json", "-p", "hi"], {
         cwd: home,
         env: {
             ...process.env,
@@ -282,7 +282,7 @@ export default async function () { appendFileSync(${JSON.stringify(marker)}, "hi
 `);
     const env = { ...process.env, FASTCODE_HOME: home, FASTCODE_TRUST_ALL: "1", FASTCODE_LANG: "en" };
     delete env.FASTCODE_HOOKS;
-    const child = spawn(process.execPath, [cli, "--ui", "json", "hi"], {
+    const child = spawn(process.execPath, [cli, "--ui", "json", "-p", "hi"], {
         cwd: home,
         env,
         stdio: ["ignore", "pipe", "pipe"],

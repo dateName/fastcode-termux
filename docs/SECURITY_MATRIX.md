@@ -1,7 +1,7 @@
 # 安全攻击回归矩阵
 
 > 对象：FastCode 的 sandbox、guards、egress、approval、session/raw、资源边界
-> 核验日期：2026-11-26
+> 核验日期：2026-12-05（N1 工具结果主链加固后；N1 全治理未关闭）
 > 执行入口：`node scripts/security-test.mjs` 或 `npm --prefix package run security`
 
 ## 1. 目标与边界

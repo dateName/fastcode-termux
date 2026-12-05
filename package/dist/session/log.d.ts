@@ -72,6 +72,18 @@ export declare function resolveSessionFile(idOrFile: string): string;
  */
 export declare function resolveResumeFile(idOrFile: string): string | undefined;
 export declare function readSession(idOrFile: string): any[];
+export type SessionInspection = {
+    status: "ok";
+    entries: any[];
+} | {
+    status: "missing";
+    entries: [];
+} | {
+    status: "corrupt";
+    entries: any[];
+    reason: string;
+};
+export declare function inspectSession(idOrFile: string): SessionInspection;
 export declare function loadSessionMessages(idOrFile: string): {
     role: any;
     content: any;

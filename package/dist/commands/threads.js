@@ -8,7 +8,7 @@ export const threadsCommand = {
         if (args.length === 0) {
             actions.setInput?.(`/threads `);
             return {
-                message: `Shell concurrency: ${before} resident slot(s) (default ${DEFAULT_SHELL_POOL_SIZE}, hard max ${MAX_SHELL_POOL_SIZE}). \nPrompt prefilled: type 1-${MAX_SHELL_POOL_SIZE} and Enter.`,
+                message: `Shell concurrency: ${before} resident slot(s) (default ${DEFAULT_SHELL_POOL_SIZE}, hard max ${MAX_SHELL_POOL_SIZE}).\nPrompt prefilled: type 1-${MAX_SHELL_POOL_SIZE} and Enter.`,
             };
         }
         const requested = Number(args[0]);
@@ -17,10 +17,10 @@ export const threadsCommand = {
         }
         actions.setShellPoolSize(requested);
         const applied = shellPoolSize();
-        const clamped = applied !== Math.floor(requested) ? " (clamped)" : "";
+        const clamped = applied !== requested ? ` (clamped from ${requested})` : "";
         return {
-            message: `Shell concurrency: ${before} → ${applied}${clamped} (default ${DEFAULT_SHELL_POOL_SIZE}, max ${MAX_SHELL_POOL_SIZE}). ` +
-                "Running jobs keep their slots.",
+            message: `Shell concurrency: ${before} → ${applied}${clamped} (default ${DEFAULT_SHELL_POOL_SIZE}, max ${MAX_SHELL_POOL_SIZE}).` +
+                " Running jobs keep their slots.",
         };
     },
 };

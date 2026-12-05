@@ -1767,7 +1767,7 @@ const guardServer = createServer((req, res) => {
 });
 await new Promise((resolve) => guardServer.listen(0, "127.0.0.1", resolve));
 const guardPort = guardServer.address().port;
-const guardChild = spawn(process.execPath, [join(pkgDir, "bin", "fastcode.mjs"), "--ui", "json", "run the tool"], {
+const guardChild = spawn(process.execPath, [join(pkgDir, "bin", "fastcode.mjs"), "--ui", "json", "-p", "run the tool"], {
     cwd: guardCliDir,
     env: {
         ...process.env,
@@ -1826,7 +1826,7 @@ const structuredServer = createServer((req, res) => {
 });
 await new Promise((resolve) => structuredServer.listen(0, "127.0.0.1", resolve));
 const structuredPort = structuredServer.address().port;
-const structuredChild = spawn(process.execPath, [join(pkgDir, "bin", "fastcode.mjs"), "--ui", "json", "write the file"], {
+const structuredChild = spawn(process.execPath, [join(pkgDir, "bin", "fastcode.mjs"), "--ui", "json", "-p", "write the file"], {
     cwd: structuredCliDir,
     env: {
         ...process.env,
@@ -1919,7 +1919,7 @@ const fallbackServer = createServer((req, res) => {
 });
 await new Promise((resolve) => fallbackServer.listen(0, "127.0.0.1", resolve));
 const fallbackPort = fallbackServer.address().port;
-const fallbackChild = spawn(process.execPath, [join(pkgDir, "bin", "fastcode.mjs"), "--ui", "json", "say hi"], {
+const fallbackChild = spawn(process.execPath, [join(pkgDir, "bin", "fastcode.mjs"), "--ui", "json", "-p", "say hi"], {
     cwd: fallbackCliDir,
     env: {
         ...process.env,
@@ -1963,7 +1963,7 @@ const cleanupServer = createServer((req, res) => {
 });
 await new Promise((resolve) => cleanupServer.listen(0, "127.0.0.1", resolve));
 const cleanupPort = cleanupServer.address().port;
-const cleanupChild = spawn(process.execPath, [join(pkgDir, "bin", "fastcode.mjs"), "--ui", "json", "run cleanup"], {
+const cleanupChild = spawn(process.execPath, [join(pkgDir, "bin", "fastcode.mjs"), "--ui", "json", "-p", "run cleanup"], {
     cwd: cleanupCliDir,
     env: {
         ...process.env,
@@ -2007,7 +2007,7 @@ const egressServer = createServer((req, res) => {
 });
 await new Promise((resolve) => egressServer.listen(0, "127.0.0.1", resolve));
 const egressPort = egressServer.address().port;
-const egressChild = spawn(process.execPath, [join(pkgDir, "bin", "fastcode.mjs"), "--ui", "json", "write the env"], {
+const egressChild = spawn(process.execPath, [join(pkgDir, "bin", "fastcode.mjs"), "--ui", "json", "-p", "write the env"], {
     cwd: egressCliDir,
     env: {
         ...process.env,
@@ -2067,7 +2067,7 @@ async function runRetryProbe(ui) {
     });
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
     const port = server.address().port;
-    const child = spawn(process.execPath, [join(pkgDir, "bin", "fastcode.mjs"), "--ui", ui, "say hi"], {
+    const child = spawn(process.execPath, [join(pkgDir, "bin", "fastcode.mjs"), "--ui", ui, "-p", "say hi"], {
         cwd: retryCliDir,
         env: {
             ...process.env,

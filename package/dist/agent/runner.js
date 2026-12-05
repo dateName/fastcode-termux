@@ -8,6 +8,7 @@ import { boundToolMessage } from "./limits.js";
 import { pairToolMessages } from "../session/projection.js";
 import { isNativeUnsupportedError, isToolPairingError } from "./protocol-mode.js";
 import { formatToolResults, hasUnexecutedToolMarkup, parseToolCalls, stripToolCalls, systemPromptForFallback } from "./protocol.js";
+import { redactSensitive } from "./policy/sensitive.js";
 import { runStream } from "./stream.js";
 import { runAgentTool } from "./tools.js";
 export const LOOP_WARNING = "[loop detection] You appear to be repeating the same tool call. " +
@@ -295,7 +296,7 @@ export async function* runAgent(options) {
                         "Re-emit a complete JSON object for this tool.";
                     yield { type: "tool_call", id, call: errorCall, native: true };
                     yield { type: "tool_result", id, call: errorCall, ok: false, output, code: "INVALID_ARGS", hint: "Re-emit a complete JSON object." };
-                    history = [...history, { role: "tool", toolCallId: id, content: output }];
+                    history = [...history, { role: "tool", toolCallId: id, content: redactSensitive(output).text }];
                     executed.add(id);
                     if (consecutiveProtocolErrors >= 2) {
                         stopReason = "protocol_error";
@@ -328,7 +329,7 @@ export async function* runAgent(options) {
                     yield { type: "egress_denied", ...result.egress };
                 yield { type: "tool_result", id, call, ok: Boolean(result.ok), output: String(result.output ?? ""), ...toolResultMeta(result), ...(rawOutput.length > 30_000 ? { rawOutput } : {}), ...(result.droppedChars ? { droppedChars: result.droppedChars } : {}) };
                 anchorChars += String(result.output ?? "").length;
-                history = [...history, { role: "tool", toolCallId: id, content: String(result.output ?? "") }];
+                history = [...history, { role: "tool", toolCallId: id, content: redactSensitive(String(result.output ?? "")).text }];
                 executed.add(id);
                 consecutiveProtocolErrors = 0;
                 lastProtocolError = "";
@@ -405,7 +406,7 @@ export async function* runAgent(options) {
                     parsed.errors.join("\n");
                 yield { type: "tool_call", id, call };
                 yield { type: "tool_result", id, call, ok: false, output, code: "INVALID_ARGS", hint: "Re-emit a complete tool call." };
-                history = [...history, { role: "user", content: formatToolResults([{ call, ok: false, output }]) }];
+                history = [...history, { role: "user", content: formatToolResults([{ call, ok: false, output: redactSensitive(output).text }]) }];
                 yield { type: "checkpoint", turn: turn + 1, cwd, providerId: provider.id, model, activeFiles: Array.from(activeFiles.values()) };
                 continue;
             }
@@ -459,7 +460,7 @@ export async function* runAgent(options) {
             anchorChars += String(result.output ?? "").length;
         }
         if (results.length > 0)
-            history = [...history, { role: "user", content: formatToolResults(results) }];
+            history = [...history, { role: "user", content: formatToolResults(results.map((item) => ({ ...item, output: redactSensitive(item.output).text }))) }];
         yield { type: "checkpoint", turn: turn + 1, cwd, providerId: provider.id, model, activeFiles: Array.from(activeFiles.values()) };
         if (stopReason !== "complete")
             break;

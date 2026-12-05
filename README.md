@@ -39,10 +39,10 @@ Ink/React/meow), so a plain `git clone` runs **without `npm install`**.
 | 🧩 Agent Skills | install `SKILL.md` skills; directory sha256 locks with `/skills verify --confirm` re-baseline |
 | 🧠 Thinking effort | `/effort auto/low/medium/high/max`, shown in the status bar |
 | 🎨 Themes | `/theme` |
-| 🌐 UI language | English / 简体中文 string catalog (`FASTCODE_LANG=zh` or `config.language`); covers banner, prompt, trust gate, pickers, status bar, activity labels, help/about and footer; most command output remains English |
+| 🌐 UI language | English / 简体中文 string catalog (`FASTCODE_LANG=zh` or `config.language`); covers banner, prompt, trust gate, pickers, status bar, activity labels, `-h`/`help`, `/help` command descriptions, about and footer; most non-help command output remains English |
 | 💰 Usage | token and cost readout in the status bar |
 | 🤖 Model support | **DeepSeek / OpenAI / Anthropic**, plus Gemini, Qwen, GLM, Kimi, Grok, OpenRouter, Ollama |
-| 💾 Resume the real session | append-only facts + `*.projection.json`; `resume` restores cwd/provider/model, marks interrupted calls `INTERRUPTED`, and can recover projection-only sessions after JSONL pruning; headless logs by default |
+| 💾 Resume the real session | append-only facts + `*.projection.json`; `resume` restores cwd/provider/model, marks interrupted calls `INTERRUPTED`, and can recover projection-only sessions after JSONL pruning; headless defaults to metadata-level session logs (`redacted`/`full` optional) |
 | 🗜️ Compaction without losing decisions | `/context`, `/compact`, `/clear`; `/compact` or automatic token/heap compaction keeps decisions, files and recent turns in a summary while full history stays append-only |
 | 🔍 Auditable diffs | edits are diffed against the full file, not a 16K prefix; distant changes stay separate hunks, large diffs cut at hunk boundaries, and `/expand <id>` replays the complete stored output/diff |
 | 🛡️ Risk-based approval | sensitive paths, dangerous commands and large edits need approval; once/session/always, no resolver fails closed, Hard Block is not bypassed, and approval facts record their source |
@@ -392,7 +392,7 @@ fastcode doctor
 
 | Command | Purpose |
 |---|---|
-| `fastcode` / `fastcode "prompt"` | open the TUI / open it with an initial prompt |
+| `fastcode` / `fastcode -p "prompt"` | open the TUI / open it with an initial prompt (or `fastcode -- <prompt>`) |
 | `fastcode --version` / `-v` / `--help` / `-h` / `help` | version / all commands |
 | `fastcode provider [id] [model]` / `model [id]` | list or set the default provider / model (model is required when the provider has no verified default) |
 | `fastcode config` / `config path` | show config + paths / print only config.json |
@@ -406,7 +406,7 @@ fastcode doctor
 | `--long-run` / `--full-access` | long-run mode: turns=9999, anchor 30000 chars; does not disable egress/trust/sandbox/approval |
 | `--cost-cap <USD>` | process-local cost cap (default unlimited) |
 
-`fastcode "prompt"` and `resume` enter a conversation; the subcommands above do not send a model request.
+`fastcode -p "prompt"` (or `fastcode -- <prompt>`) and `resume` enter a conversation; the subcommands above do not send a model request.
 
 **TUI slash commands (no model request):**
 - Config/info: `/help` (`/h`, `/?`) `/about` (`/version`) `/config` `/theme` `/system` `/reset` `/whoami`
