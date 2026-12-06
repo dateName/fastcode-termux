@@ -2,8 +2,8 @@
 
 本文件记录每个版本的用户可见变化。逐项的技术修复明细见 [PATCHES.md](PATCHES.md)。
 
-## 0.1.9-beta.3（未发布）
-> 状态：worktree，未 commit/tag/发布；Windows CLI tests **26/26**、smoke **547/547**、hook **13/13**、security **24/24**；bundle 2,271,794 bytes。
+## 0.1.9-beta.3（2026-12-06，GitHub prerelease 已发布；npm 未发布）
+> 状态：`a4e45c6` 已提交/推送，tag `v0.1.9-beta.3`，GitHub prerelease 已发布（4 个附件）；npm 未发布。Windows CLI tests **26/26**、smoke **547/547**、hook **13/13**、security **24/24**；bundle 2,271,794 bytes。
 - **CLI X5（breaking）**：初始 prompt 改用 `-p/--prompt` 或 `fastcode -- <prompt>`；裸未知首词不再 fallthrough，直接 `exit 1` 并提示用法，避免拼错命令白烧模型请求
 - CLI X1/X1a/X1b/X2/X3/X4/X6/X7：未知 flag 前置失败、doctor 备份提示、resume picker 物理行、update 3s、SemVer、损坏会话 `corrupt`、compact `·`
 - **N1-05（C）**：headless session log 默认 `metadata`（只写事实/计数，不写输出正文）；`redacted`/`full` 显式可选，`1` 兼容映射 `redacted`，`off`/`0` 关闭

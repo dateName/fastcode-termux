@@ -195,7 +195,7 @@ Run it:
 ./fastcode
 ```
 
-The local `release/` currently contains rebuilt 0.1.9-beta.3 assets (not uploaded); GitHub Release still points at v0.1.9-beta.2. `sh scripts/build-portable.sh` after `npm run build` generates `fastcode-portable-<version>.tar.gz|zip` and `datename-fastcode-termux-<version>.tgz` for the current `package.json` version; tagged releases are built in CI and uploaded to GitHub.
+The `release/` assets for 0.1.9-beta.3 are uploaded to the GitHub prerelease; npm remains unpublished. `sh scripts/build-portable.sh` after `npm run build` generates `fastcode-portable-<version>.tar.gz|zip` and `datename-fastcode-termux-<version>.tgz` for the current `package.json` version; tagged releases are built in CI and uploaded to GitHub.
 
 ### 3. From source (only if you want to modify or rebuild)
 

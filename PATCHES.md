@@ -1,6 +1,6 @@
-# FastCode 0.1.3 → 0.1.9-beta.3 修复清单（工作树；未发布）
+# FastCode 0.1.3 → 0.1.9-beta.3 修复清单（GitHub prerelease；npm 未发布）
 
-> 本版 = 0.1.8 + P4–P9 harness + B29–B45 + N1 加固 + I18N help；当前工作树 **0.1.9-beta.3 未提交/未发布**；已发布 GitHub prerelease 仍为 **v0.1.9-beta.2**；npm `latest` 仍为 0.1.8，`beta` 为 Release workflow 误发的 0.1.9-beta.1（token 401，待回退）；beta.2 未发布到 npm。
+> 本版 = 0.1.8 + P4–P9 harness + B29–B45 + N1 加固 + I18N help；`a4e45c6` + tag `v0.1.9-beta.3`；GitHub prerelease **v0.1.9-beta.3** 已发布；npm `latest` 仍为 0.1.8，`beta` 为 Release workflow 误发的 0.1.9-beta.1（token 401，待回退）；beta.2 未发布到 npm。
 >
 > **范围说明**：H1 hooks / H2 `logPath` / H3 执行引擎边界是功能/契约更新，不是本修复清单条目；见 `CHANGELOG.md`、`docs/ARCHITECTURE.md` §13、`docs/SDK.md`、`docs/VERIFICATION_BASELINE.md`。
 

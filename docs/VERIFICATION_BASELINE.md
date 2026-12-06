@@ -38,10 +38,10 @@
 | `verify:artifacts` | PASS | 5 guard markers |
 | `verify:gate --self-test` | PASS | |
 | SDK 包内容 | `dist/lib.js` / `dist/lib.d.ts` / `dist/public/types.d.ts` | `npm pack --dry-run`；`prepack` 触发 build |
-| 版本 | 0.1.9-beta.3 | 基础提交 `25103bb` 已推送；后续 N1/Y 增量未提交；GitHub prerelease 仍为 v0.1.9-beta.2；npm beta.2 未发布 |
+| 版本 | 0.1.9-beta.3 | 提交 `a4e45c6`、tag `v0.1.9-beta.3`；GitHub prerelease 已发布；npm beta.3 未发布 |
 | npm dist-tags | latest=0.1.8；beta=0.1.9-beta.1 | 2026-11-27 查询；beta.2 未发布 |
-| GitHub Release | **v0.1.9-beta.2（prerelease）** | 2026-11-27；4 个附件（tar.gz/zip/tgz/SHA256SUMS）；由 tag workflow 构建 |
-| `release/` | **0.1.9-beta.3 本地资产** | tar.gz/zip/tgz/SHA256SUMS 已重建，未上传；GitHub Release 仍为 beta.2 |
+| GitHub Release | **v0.1.9-beta.3（prerelease）** | 2026-12-06；4 个附件（tar.gz/zip/tgz/SHA256SUMS） |
+| `release/` | **0.1.9-beta.3 本地资产** | 已上传到 GitHub Release；npm 未发布 |
 
 ## 2. 复跑命令
 

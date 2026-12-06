@@ -1,7 +1,7 @@
 # 开发日志（DEVLOG）
 
 > 项目：fastcode-termux（`dateName/fastcode-termux`）
-> 当前开发线：**0.1.9-beta.3**（基于 0.1.8 + P4–P9 harness；工作树未提交/未发布；GitHub prerelease 仍为 v0.1.9-beta.2；npm `latest` 仍为 0.1.8，`beta` 见 npm）；历史条目中的 0.1.6-beta / 0.1.8-beta.0 / 0.1.8-beta.1 / 0.1.8-beta.2 / 0.1.8-beta.3 / 0.1.8-beta.4 保持不变
+> 当前开发线：**0.1.9-beta.3**（基于 0.1.8 + P4–P9 harness；提交 `a4e45c6`、tag `v0.1.9-beta.3`、GitHub prerelease 已发布；npm `latest` 仍为 0.1.8，`beta` 见 npm）；历史条目中的 0.1.6-beta / 0.1.8-beta.0 / 0.1.8-beta.1 / 0.1.8-beta.2 / 0.1.8-beta.3 / 0.1.8-beta.4 保持不变
 > 基线提交：`43c8835`（0.1.6 交接基线）
 > 本轮工程改造：`630eae3`、`0bedcb5`、`05f833d`、`1e746cc`（2026-10-23）
 > 适用平台：Termux / Android、Linux、macOS、Windows
@@ -1035,3 +1035,10 @@ node scripts/verify-artifacts.mjs # 5 guard markers in cli.js + guards.js, bundl
 - **改动**：`EventStream.emit` 为每帧增加 `type`（等于 `event`），保留 `event` 作为 canonical；`done` 保留 camelCase + snake_case 别名。
 - **验证**：CLI 26/26；smoke 547/547；hook 13/13；security 24/24；bundle 2,271,794。
 - **仍开放**：`event` vs `type` canonical 选择、`max_turns` exit code（C2）。
+## 2026-12-06 — 0.1.9-beta.3 GitHub prerelease
+
+- **提交/tag**：`a4e45c6`，tag `v0.1.9-beta.3`。
+- **发布**：GitHub prerelease `v0.1.9-beta.3` 已发布，4 个附件（tar.gz/zip/tgz/SHA256SUMS）。
+- **npm**：未发布；`latest=0.1.8`，`beta=0.1.9-beta.1` 误发未回退。
+- **验证**：typecheck/lint/build、smoke 547/547、hook 13/13、security 24/24、CLI 26/26、verify:artifacts bundle 2,271,794。
+- **仍开放**：Y3 canonical/C2 exit code、Y4 39 口径、N1 历史/unknown/collection/真实 PTY、N2–N4、N6 三态 PTY。

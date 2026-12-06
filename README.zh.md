@@ -191,7 +191,7 @@ cd fastcode-portable-<version>
 ./fastcode
 ```
 
-> 本地 `release/` 当前已重建 `0.1.9-beta.3` 资产（未上传）；GitHub Release 仍指向 `v0.1.9-beta.2`。`npm run build` + `sh scripts/build-portable.sh` 会按当前 `package.json` 版本生成 `fastcode-portable-<version>.tar.gz|zip`、`datename-fastcode-termux-<version>.tgz` 与 `SHA256SUMS`；tag 版本的附件由 Release workflow 构建并上传 GitHub。
+> `0.1.9-beta.3` 的 `release/` 资产已上传到 GitHub prerelease；npm 仍未发布。`npm run build` + `sh scripts/build-portable.sh` 会按当前 `package.json` 版本生成 `fastcode-portable-<version>.tar.gz|zip`、`datename-fastcode-termux-<version>.tgz` 与 `SHA256SUMS`；tag 版本的附件由 Release workflow 构建并上传 GitHub。
 
 ### 方式三：从源码运行（仅在你要改源码 / 重新构建时）
 
