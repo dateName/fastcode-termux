@@ -21,6 +21,7 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { buildChildEnv, redactSecrets } from "../lib/child-env.js";
+import { redactSensitive } from "../agent/policy/sensitive.js";
 import { terminateProcessTree } from "../lib/process-tree.js";
 import { assertNever } from "../lib/values.js";
 /** Parse one stdout line; debug noise and malformed lines are skipped. */
@@ -239,7 +240,7 @@ async function* streamStdio(config, req) {
 }
 function describeExit(exit, stderrTail) {
     const status = exit.signal ? `signal ${exit.signal}` : `code ${exit.code ?? "null"}`;
-    const tail = redactSecrets(stderrTail.slice(-10).join("\n")).trim();
+    const tail = redactSensitive(redactSecrets(stderrTail.slice(-10).join("\n"))).text.trim();
     return `stdio backend exited before done (${status})${tail ? `: ${tail}` : ""}`;
 }
 function numberOrUndefined(value) {

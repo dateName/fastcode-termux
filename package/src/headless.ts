@@ -247,7 +247,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<void> {
                 if (options.ui === "json")
                     stream!.emit(redactDeep({ event: "notice", text: message }));
                 else
-                    process.stderr.write(`[fastcode] ${message}\n`);
+                    process.stderr.write(`[fastcode] ${redactSensitive(message).text}\n`);
             },
             onNativeOk: () => {
                 if (protocol !== "native")
@@ -301,25 +301,25 @@ export async function runHeadless(options: HeadlessOptions): Promise<void> {
                 process.stdout.write(redactSensitive(event.text).text);
             }
             else if (event.type === "notice") {
-                process.stderr.write(`[fastcode] ${event.text}\n`);
+                process.stderr.write(`[fastcode] ${redactSensitive(event.text).text}\n`);
             }
             else if (event.type === "error") {
                 // Plain mode must not fail silently: errors go to stderr and
                 // the process exits non-zero so scripts can detect the failure.
                 failed = true;
-                process.stderr.write(`[fastcode] error (${event.kind}): ${event.message}${event.detail ? `\n${event.detail}` : ""}\n`);
+                process.stderr.write(`[fastcode] error (${event.kind}): ${redactSensitive(event.message).text}${event.detail ? `\n${redactSensitive(event.detail).text}` : ""}\n`);
             }
             else if (event.type === "done" && event.finalText) {
                 if (event.stopReason === "stream_error" || event.stopReason === "incomplete" || event.stopReason === "protocol_error" || event.stopReason === "loop_detected")
                     failed = true;
-                process.stdout.write(event.finalText + "\n");
+                process.stdout.write(redactSensitive(event.finalText).text + "\n");
             }
             const hookEvent = hookEventFor(event);
             if (hookEvent)
                 await dispatchHook(hookEvent, { taskId: headlessSession?.id, cwd: process.cwd(), providerId: config.providerId, model: config.model });
         }
         if (options.ui === "json")
-            stream!.emit({ event: "summary", tool_call_count: toolCallCount, http_request_count: httpRequestCount, last_turn: lastTurn, ...(lastStopReason ? { stop_reason: lastStopReason } : {}) }, lastTurn);
+            stream!.emit({ event: "summary", tool_call_count: toolCallCount, http_request_count: httpRequestCount, last_turn: lastTurn + 1, ...(lastStopReason ? { stop_reason: lastStopReason } : {}) }, lastTurn + 1);
     }
     finally {
         await stopHookHost();

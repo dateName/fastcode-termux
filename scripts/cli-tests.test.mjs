@@ -427,3 +427,68 @@ test("I18N: -h follows FASTCODE_LANG and slash help has zh descriptions", async 
     setLocale("en");
 });
 
+
+test("N1 redaction rules cover short sk, Authorization and Cookie", async () => {
+    const { redactSensitive } = await import("../package/dist/agent/policy/sensitive.js");
+    const cases = [
+        "sk-B93SECRET0001",
+        "sk-proj-abcdefghijklmnop",
+        "Cookie: session=abcdef123456",
+        "Authorization: Bearer abcdefghijklmnop",
+        "PASSWORD=hunter2",
+    ];
+    for (const input of cases) {
+        const result = redactSensitive(input);
+        assert.ok(result.redacted > 0, input);
+        assert.ok(result.text.includes("[REDACTED]"), input);
+        assert.ok(!result.text.includes(input.slice(input.indexOf("=") + 1)), input);
+    }
+});
+
+test("Y6 -- carries trailing flags as prompt", () => {
+    const out = run(["--ui", "plain", "--", "hello", "--ui", "json"]);
+    assert.notEqual(out.status, 2);
+    assert.ok(!/Unknown flag/.test(out.stderr), out.stderr);
+});
+
+test("Y2 plain finalText is redacted", async () => {
+    await writeFile(join(home, "config.json"), JSON.stringify({
+        providerId: "custom",
+        model: "mock",
+        agentMode: false,
+        egress: { enabled: false, mode: "off" },
+    }));
+    const server = createServer((req, res) => {
+        req.on("data", () => { });
+        req.on("end", () => {
+            res.writeHead(200, { "content-type": "text/event-stream" });
+            res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "answer sk-B93SECRET0001" } }] })}\n\n`);
+            res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n`);
+            res.write("data: [DONE]\n\n");
+            res.end();
+        });
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = server.address().port;
+    try {
+        const out = await runAsync(["--ui", "plain", "-p", "hi"], {
+            FASTCODE_BASE_URL: `http://127.0.0.1:${port}/v1`,
+            FASTCODE_MODEL: "mock",
+            FASTCODE_TOOL_PROTOCOL: "legacy",
+        });
+        assert.equal(out.code, 0, out.err);
+        assert.match(out.out, /\[REDACTED\]/);
+        assert.ok(!out.out.includes("sk-B93SECRET0001"));
+    }
+    finally {
+        server.closeAllConnections?.();
+        server.close();
+    }
+});
+
+test("Y7 unknown flag exits 1 like unknown command", () => {
+    const out = run(["--nope"]);
+    assert.equal(out.status, 1);
+    assert.match(out.stderr, /Unknown flag/);
+});
+

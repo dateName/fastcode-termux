@@ -63,7 +63,7 @@ FastCode-Termux 独立维护，面向 Termux/Android。TypeScript 源码在 `pac
 FastCode 能改文件、跑命令，所以以下边界默认开启：
 
 - **目录信任**：第一次进入新目录会询问。
-- **文件沙箱**：文件工具限制在项目内；`../` 和软链接逃逸会被拒绝。
+- **文件路径策略（不是 OS 沙箱）**：文件工具限制在项目内；`../` 和软链接逃逸会被拒绝；shell 仍以当前用户权限运行。
 - **危险命令**：破坏性命令、凭据读取和敏感数据外发会被拦截或要求审批。
 - **审批**：敏感或大改动需要批准；没有审批通道时直接拒绝。
 - **输出限制**：控制台和模型输出都有上限，避免单条命令把会话撑爆。
@@ -191,7 +191,7 @@ cd fastcode-portable-<version>
 ./fastcode
 ```
 
-> `release/` 保存历史已发布资产（当前为 0.1.9-beta.1）；`npm run build` + `sh scripts/build-portable.sh` 会按当前 `package.json` 版本生成 `fastcode-portable-<version>.tar.gz|zip`、`datename-fastcode-termux-<version>.tgz` 与 `SHA256SUMS`；tag 版本的附件由 Release workflow 构建并上传 GitHub。
+> 本地 `release/` 当前已重建 `0.1.9-beta.3` 资产（未上传）；GitHub Release 仍指向 `v0.1.9-beta.2`。`npm run build` + `sh scripts/build-portable.sh` 会按当前 `package.json` 版本生成 `fastcode-portable-<version>.tar.gz|zip`、`datename-fastcode-termux-<version>.tgz` 与 `SHA256SUMS`；tag 版本的附件由 Release workflow 构建并上传 GitHub。
 
 ### 方式三：从源码运行（仅在你要改源码 / 重新构建时）
 

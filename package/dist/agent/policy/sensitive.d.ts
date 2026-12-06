@@ -1,4 +1,4 @@
-export declare const RULESET_VERSION = "1";
+export declare const RULESET_VERSION = "2";
 export type SensitiveCategory = "provider_key" | "private_key" | "secret_assignment" | "connection_string";
 export type SensitiveConsumer = "egress" | "retention" | "export";
 export interface SensitiveRule {

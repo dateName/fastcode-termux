@@ -2916,7 +2916,7 @@ ok("P4 raw outputs are deleted with the session", rawCleanup === undefined && !e
 const sensitive = await load("agent/policy/sensitive.js");
 const sensitiveHits = sensitive.detect("OPENAI=sk-" + "a".repeat(32) + "\nAuthorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signature\nPASSWORD=hunter2\npostgres://user:pass@host/db");
 ok("P4 sensitive detection covers keys, assignments and connection strings",
-    sensitive.RULESET_VERSION === "1" &&
+    sensitive.RULESET_VERSION === "2" &&
         sensitiveHits.some((hit) => hit.category === "provider_key") &&
         sensitiveHits.some((hit) => hit.ruleId === "secret-assignment") &&
         sensitiveHits.some((hit) => hit.category === "connection_string") &&
@@ -4958,7 +4958,7 @@ snapshotStream.emit({ event: "snapshot" });
 const envelopeFrame = JSON.parse(envelopeLines[0]);
 const envelopeKeys = Object.keys(envelopeFrame).filter((key) => key !== "event").sort();
 ok("M4 NDJSON envelope snapshot",
-    JSON.stringify(envelopeKeys) === JSON.stringify(["seq", "session_id", "ts", "turn", "v"]), JSON.stringify(envelopeKeys));
+    JSON.stringify(envelopeKeys) === JSON.stringify(["seq", "session_id", "ts", "turn", "type", "v"]), JSON.stringify(envelopeKeys));
 
 const failServer = createServer((req, res) => {
     req.on("data", () => { });

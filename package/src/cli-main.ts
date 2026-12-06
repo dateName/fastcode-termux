@@ -181,18 +181,67 @@ export async function chooseSession(
     });
 }
 
+const KNOWN_LONG_FLAGS = new Set([
+    "version", "help", "prompt", "ui", "forget", "net", "backup-check",
+    "full-access", "long-run", "cost-cap", "out", "with-keys", "full",
+    "max-chars", "all", "limit", "force",
+]);
+const VALUE_LONG_FLAGS = new Set([
+    "prompt", "ui", "forget", "cost-cap", "out", "max-chars", "limit",
+]);
+
+/** Return the first unknown flag before `--`, or undefined. */
+function firstUnknownFlag(args: string[]): string | undefined {
+    for (let index = 0; index < args.length; index += 1) {
+        const arg = args[index];
+        if (arg === "--")
+            break;
+        if (arg.startsWith("--")) {
+            const [name, value] = arg.slice(2).split("=", 2);
+            if (!KNOWN_LONG_FLAGS.has(name))
+                return arg;
+            if (VALUE_LONG_FLAGS.has(name) && value === undefined)
+                index += 1;
+            continue;
+        }
+        if (arg.startsWith("-") && arg !== "-") {
+            const short = arg.slice(1);
+            if (short === "v" || short === "h")
+                continue;
+            if (short === "p") {
+                index += 1;
+                continue;
+            }
+            if (short.startsWith("p") && short.length > 1)
+                continue;
+            return arg;
+        }
+    }
+    return undefined;
+}
 export async function parseCli(): Promise<any> {
     // meow's autoHelp covers `--help` but not `-h`; handle both (and `help`)
     // here so every documented spelling prints the same formatted help.
     const argv = process.argv.slice(2);
-    if (argv.includes("-h") || argv.includes("--help") || argv[0] === "help") {
+    const separatorIndex = argv.indexOf("--");
+    const headArgv = separatorIndex >= 0 ? argv.slice(0, separatorIndex) : argv;
+    if (headArgv.includes("-h") || headArgv.includes("--help") || headArgv[0] === "help") {
         console.log(cliHelp(getLocale()));
         return { done: true };
     }
-    if (argv.includes("-v") || argv.includes("--version")) {
+    if (headArgv.includes("-v") || headArgv.includes("--version")) {
         console.log(readPackageMeta().version);
         return { done: true };
     }
+    const unknownFlag = firstUnknownFlag(headArgv);
+    if (unknownFlag) {
+        console.error("Unknown flag: " + unknownFlag);
+        process.exitCode = 1;
+        return { done: true };
+    }
+    const savedArgv = process.argv;
+    if (separatorIndex >= 0)
+        process.argv = process.argv.slice(0, separatorIndex + 2);
     const cli = meow(cliHelp(getLocale()), {
         importMeta: import.meta,
         flags: {
@@ -217,6 +266,7 @@ export async function parseCli(): Promise<any> {
         autoHelp: true,
         autoVersion: true,
     });
+    process.argv = savedArgv;
     const uiMode = String(cli.flags.ui ?? "tty").toLowerCase();
     const longRun = Boolean(cli.flags.fullAccess || cli.flags.longRun);
     if (longRun)
@@ -233,7 +283,6 @@ export async function parseCli(): Promise<any> {
         console.error("Unknown --ui mode: " + uiMode + " (use tty, native, plain, or json)");
         process.exit(1);
     }
-    const separatorIndex = argv.indexOf("--");
     const afterSeparator = separatorIndex >= 0 ? argv.slice(separatorIndex + 1).join(" ").trim() : "";
     const explicitPrompt = typeof cli.flags.prompt === "string"
         ? cli.flags.prompt

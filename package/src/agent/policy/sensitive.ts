@@ -6,7 +6,7 @@
  */
 import { DEFAULT_CONTENT_MARKERS } from "./defaults.js";
 
-export const RULESET_VERSION = "1";
+export const RULESET_VERSION = "2";
 
 export type SensitiveCategory = "provider_key" | "private_key" | "secret_assignment" | "connection_string";
 export type SensitiveConsumer = "egress" | "retention" | "export";
@@ -51,9 +51,15 @@ export const SENSITIVE_RULES: SensitiveRule[] = [
         appliesTo: ["egress", "retention", "export"] as SensitiveConsumer[],
     })),
     {
-        id: "bearer-jwt",
+        id: "authorization-header",
         category: "provider_key",
-        pattern: "Bearer\\s+eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+",
+        pattern: "Authorization\\s*:\\s*[^\\r\\n]+",
+        appliesTo: ["egress", "retention", "export"],
+    },
+    {
+        id: "cookie-header",
+        category: "secret_assignment",
+        pattern: "(?:Set-)?Cookie\\s*:\\s*[^\\r\\n]+",
         appliesTo: ["egress", "retention", "export"],
     },
     {

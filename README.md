@@ -64,7 +64,7 @@ Ink/React/meow), so a plain `git clone` runs **without `npm install`**.
 FastCode can edit files and run commands, so these boundaries stay on by default:
 
 - **Folder trust** — first run in a new folder asks for confirmation.
-- **File sandbox** — file tools stay inside the project; `../` and symlink escapes are rejected.
+- **File path policy (not an OS sandbox)** — file tools stay inside the project; `../` and symlink escapes are rejected; shell commands still run with user privileges.
 - **Dangerous commands** — destructive commands, credential access and sensitive-data egress are blocked or sent for approval.
 - **Approval** — sensitive or large edits require an approval; without a resolver they fail closed.
 - **Output limits** — console and model output are capped to keep a runaway command from flooding the session.
@@ -195,7 +195,7 @@ Run it:
 ./fastcode
 ```
 
-The tracked `release/` contains historical published assets (currently 0.1.9-beta.1). `sh scripts/build-portable.sh` after `npm run build` generates `fastcode-portable-<version>.tar.gz|zip` and `datename-fastcode-termux-<version>.tgz` for the current `package.json` version; tagged releases are built in CI and uploaded to GitHub.
+The local `release/` currently contains rebuilt 0.1.9-beta.3 assets (not uploaded); GitHub Release still points at v0.1.9-beta.2. `sh scripts/build-portable.sh` after `npm run build` generates `fastcode-portable-<version>.tar.gz|zip` and `datename-fastcode-termux-<version>.tgz` for the current `package.json` version; tagged releases are built in CI and uploaded to GitHub.
 
 ### 3. From source (only if you want to modify or rebuild)
 

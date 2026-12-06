@@ -5,7 +5,7 @@
  * not decide how a match is handled; each consumer owns its own policy.
  */
 import { DEFAULT_CONTENT_MARKERS } from "./defaults.js";
-export const RULESET_VERSION = "1";
+export const RULESET_VERSION = "2";
 const CORE_IDS = [
     "private-key",
     "aws-access-key",
@@ -30,9 +30,15 @@ export const SENSITIVE_RULES = [
         appliesTo: ["egress", "retention", "export"],
     })),
     {
-        id: "bearer-jwt",
+        id: "authorization-header",
         category: "provider_key",
-        pattern: "Bearer\\s+eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+",
+        pattern: "Authorization\\s*:\\s*[^\\r\\n]+",
+        appliesTo: ["egress", "retention", "export"],
+    },
+    {
+        id: "cookie-header",
+        category: "secret_assignment",
+        pattern: "(?:Set-)?Cookie\\s*:\\s*[^\\r\\n]+",
         appliesTo: ["egress", "retention", "export"],
     },
     {

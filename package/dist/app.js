@@ -1091,7 +1091,7 @@ export const App = ({ initialPrompt, resume, ui = "tty", longRun = false }) => {
                     if (now - lastStreamFlushRef.current < 60)
                         return;
                     lastStreamFlushRef.current = now;
-                    setStreamingText(stripToolCalls(full));
+                    setStreamingText(redactSensitive(stripToolCalls(full)).text);
                 },
             })) {
                 switch (ev.type) {
@@ -1137,7 +1137,8 @@ export const App = ({ initialPrompt, resume, ui = "tty", longRun = false }) => {
                         break;
                     case "tool_result": {
                         const safeOutput = redactSensitive(ev.output).text;
-                        toolResultsRef.current.set(ev.id, { output: safeOutput, diffs: ev.diffs });
+                        const safeDiffs = ev.diffs ? redactDeep(ev.diffs) : undefined;
+                        toolResultsRef.current.set(ev.id, { output: safeOutput, diffs: safeDiffs });
                         const collection = ev.rawOutput && sessionRef.current?.file
                             ? saveRawOutput(sessionRef.current.file, sessionRef.current.nextSeq(), ev.rawOutput, ev.droppedChars)
                             : undefined;
@@ -1158,13 +1159,13 @@ export const App = ({ initialPrompt, resume, ui = "tty", longRun = false }) => {
                             ...(ev.filesRead !== undefined ? { filesRead: ev.filesRead } : {}),
                             ...(ev.filesSkipped !== undefined ? { filesSkipped: ev.filesSkipped } : {}),
                             ...(ev.matches !== undefined ? { matches: ev.matches } : {}),
-                            ...(ev.oldText !== undefined ? { oldText: ev.oldText } : {}),
-                            ...(ev.newText !== undefined ? { newText: ev.newText } : {}),
+                            ...(ev.oldText !== undefined ? { oldText: redactSensitive(ev.oldText).text } : {}),
+                            ...(ev.newText !== undefined ? { newText: redactSensitive(ev.newText).text } : {}),
                             ...(ev.changedStartLine !== undefined ? { changedStartLine: ev.changedStartLine } : {}),
                             ...(ev.oldLineCount !== undefined ? { oldLineCount: ev.oldLineCount } : {}),
                             ...(ev.newLineCount !== undefined ? { newLineCount: ev.newLineCount } : {}),
                             ...(ev.diffTruncated !== undefined ? { diffTruncated: ev.diffTruncated } : {}),
-                            ...(ev.diffs ? { diffs: ev.diffs } : {}),
+                            ...(safeDiffs ? { diffs: safeDiffs } : {}),
                             ...(ev.atomic === false ? { atomic: false } : {}),
                             ...(ev.check ? { check: ev.check } : {}),
                             ...(collection ? { collection } : {}),
@@ -1174,7 +1175,7 @@ export const App = ({ initialPrompt, resume, ui = "tty", longRun = false }) => {
                         const body = collapsed ? collapseToolOutput(safeOutput) : safeOutput;
                         const hint = collapsed ? "\n\n_(output collapsed; /expand to show full output)_" : "";
                         const diffDetail = config.diffPreview !== false && ev.diffs?.length
-                            ? redactSensitive(formatDiffPreview(ev.diffs.map((diff) => ({
+                            ? redactSensitive(formatDiffPreview((safeDiffs ?? []).map((diff) => ({
                                 path: diff.path,
                                 unified: diff.unified ?? `--- a/${diff.path}\n+++ b/${diff.path}\n@@\n-${diff.oldText}\n+${diff.newText}`,
                             })), 80)).text

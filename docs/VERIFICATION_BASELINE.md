@@ -1,6 +1,7 @@
 # 验证基线（唯一计数源）
 
-> 状态：2026-11-27；只记录“最近一次实际执行”的结果。
+> 状态：2026-12-06；只记录“最近一次实际执行”的结果。
+> 门禁计数只证明不回归，不证明任务成功率；任务成效另见 39 号 §3。
 > 本文件是 smoke / security / bundle / POSIX / Termux 计数的**唯一真相源**；其他文档只引用本文件，不复制数字。
 > 版本号仍以 `package/package.json` 为唯一源；发布状态以 npm / GitHub 实际查询为准。
 
@@ -10,13 +11,19 @@
 |---|---|---|
 | Windows smoke | **547/547** | 2026-11-27，Windows，Node 24.20.0；含 H2 logPath 断言 |
 | H1 hook tests (H1a-1 + H1a-2 + H1a-3 + H1b) | **13 passed** | 2026-11-27，Windows；9 runTask + 2 headless CLI + 2 H1a-2 mtime；含 soft/hard/load-error/default-off/tool-event/IPC-readback |
-| CLI C0/C1 + I18N tests (X1/X2/X3/X4/X5/X6/X7 + N5/N6 + N1-05) | **22 passed** | 2026-12-05，Windows；7 flags/picker 4 sizes+resize/update 3s/semver/`-p`/`--` prompt/unknown command/corrupt session/compact separator/threads clamp/Ctrl+C decision/headless log tiers/zh-en help |
+| CLI C0/C1 + I18N + N1/Y tests | **26 passed** | 2026-12-06，Windows；flags/picker/update/semver/prompt/unknown/corrupt/compact/threads/Ctrl+C/headless tiers/zh-en help/rules v2/Y2 plain/Y6 --/Y7 flag exit |
 | N1-05 headless log tiers | **PASS** | 2026-12-05; default `metadata`; `redacted`/`full`/`off` CLI test |
 | N1 display hardening | **PASS** | 2026-12-05; headless stdout + TUI tool result display/session/toolResultsRef/diff |
 | N1 model/hook hardening | **PASS** | 2026-12-05; model history + hooks dispatch redacted; parity `allMessageContentHasSecret=false` / hook `outputHasSecret=false` |
+| N1 TUI streaming/diff hardening | **PASS** | 2026-12-06; streaming assistant + toolResultsRef diffs + old/new text redacted; source/build verified |
+| N1 redaction rules v2 | **PASS** | 2026-12-06; short `sk-`, `sk-proj-`, Authorization, Cookie covered; `RULESET_VERSION=2` |
+| Y1/Y2/Y6 regression | **PASS** | 2026-12-06; short key rules v2; plain finalText redacted; `--` trailing flags treated as prompt |
+| Y7 unknown flag exit code | **PASS** | 2026-12-06; unknown flag exits 1 like unknown command; pre-scan before meow |
+| Y3 frame aliases | **PARTIAL** | 2026-12-06; summary turn monotonic, done snake_case aliases, every frame adds `type`; canonical field/exit contract still open |
+| N1 stdio stderr redaction | **PASS** | 2026-12-06; `redactSecrets` + `redactSensitive` on failure tail |
 | I18N CLI help / slash descriptions | **PASS** | 2026-12-05; `FASTCODE_LANG=zh -h`; `/help` zh descriptions |
 | H1a-2 TUI host mtime | **PASS** | 2026-11-27；签名不变复用（load=1/1）；mtime 变化重启（load=1/2）；Windows + Termux |
-| H1a skeleton → H1a-2/H1b/H1c（默认关）`--ui json` baseline | **IDENTICAL** | 2026-11-27；临时骨架副本 2,252,835 vs 当时 2,256,678；删除 `ts`/`session_id` 后 sha256 `84a324a6…`；默认关；CLI C0/C1 + N5/N6/X5/X6 + N1-05 后当前 bundle 2,270,613，JSON baseline 未复跑 |
+| H1a skeleton → H1a-2/H1b/H1c（默认关）`--ui json` baseline | **IDENTICAL** | 2026-11-27；临时骨架副本 2,252,835 vs 当时 2,256,678；删除 `ts`/`session_id` 后 sha256 `84a324a6…`；默认关；CLI C0/C1 + N5/N6/X5/X6 + N1-05 后当前 bundle 2,271,794，JSON baseline 未复跑 |
 | H1 TUI pty baseline vs current | **PASS** | 2026-11-27；H1a-2 后 H1c/默认关复跑；H1c `TUI HOOKS PASS`；默认关 `TUI PTY IDENTICAL`（过滤 Script/node 元数据）；无 crash/残留；`~/.fastcode` UNCHANGED |
 | H1b/H1c + H1a-2 wiring | **PASS** | 2026-11-27；headless CLI 2 tests PASS；H1c hook TUI PASS；默认关 TUI PASS；TUI warm host mtime 复用/重启 2 tests PASS |
 | H2 logPath / dir contract | **PASS** | 2026-11-27；`logPath` dirname = `<root>/sessions` 且文件存在；`state/` 预留不创建；smoke 547/547 |
@@ -26,15 +33,15 @@
 | POSIX smoke | **547（预计）** | 未实跑 |
 | Termux | **281（历史）** | 2026-11-06 记录，未复跑 |
 | 0.1.6-beta 历史 | 212 | 仅历史记录 |
-| bundle | **2,270,613 bytes** | `dist/cli.js`（beta.3 worktree + CLI C0/C1 + N5/N6/X5/X6 + N1 加固 + I18N help；未发布） |
+| bundle | **2,271,794 bytes** | `dist/cli.js`（beta.3 worktree + CLI C0/C1 + N5/N6/X5/X6 + N1 加固 + I18N help；未发布） |
 | security | **24 passed / 0 failed / 24 checks** | Windows；2 SKIP：symlink、POSIX mode |
 | `verify:artifacts` | PASS | 5 guard markers |
 | `verify:gate --self-test` | PASS | |
 | SDK 包内容 | `dist/lib.js` / `dist/lib.d.ts` / `dist/public/types.d.ts` | `npm pack --dry-run`；`prepack` 触发 build |
-| 版本 | 0.1.9-beta.3 | 工作树未提交/未发布；含 CLI C0/C1 + N5/N6/X5/X6 + N1 加固 + I18N help；GitHub prerelease 仍为 v0.1.9-beta.2；npm beta.2 未发布 |
+| 版本 | 0.1.9-beta.3 | 基础提交 `25103bb` 已推送；后续 N1/Y 增量未提交；GitHub prerelease 仍为 v0.1.9-beta.2；npm beta.2 未发布 |
 | npm dist-tags | latest=0.1.8；beta=0.1.9-beta.1 | 2026-11-27 查询；beta.2 未发布 |
 | GitHub Release | **v0.1.9-beta.2（prerelease）** | 2026-11-27；4 个附件（tar.gz/zip/tgz/SHA256SUMS）；由 tag workflow 构建 |
-| `release/` | 0.1.9-beta.1 历史资产 | 本地未重建；beta.2 资产在 GitHub Release |
+| `release/` | **0.1.9-beta.3 本地资产** | tar.gz/zip/tgz/SHA256SUMS 已重建，未上传；GitHub Release 仍为 beta.2 |
 
 ## 2. 复跑命令
 

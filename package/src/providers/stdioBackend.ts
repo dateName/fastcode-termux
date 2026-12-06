@@ -22,6 +22,7 @@ import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import type { ChatChunk, ChatRequest, NativeToolCall, Provider, ProviderModel } from "../types.js";
 import { buildChildEnv, redactSecrets } from "../lib/child-env.js";
+import { redactSensitive } from "../agent/policy/sensitive.js";
 import { terminateProcessTree } from "../lib/process-tree.js";
 import { assertNever } from "../lib/values.js";
 
@@ -271,7 +272,7 @@ async function* streamStdio(config: StdioBackendConfig, req: ChatRequest): Async
 
 function describeExit(exit: { code: number | null; signal: NodeJS.Signals | null }, stderrTail: string[]): string {
     const status = exit.signal ? `signal ${exit.signal}` : `code ${exit.code ?? "null"}`;
-    const tail = redactSecrets(stderrTail.slice(-10).join("\n")).trim();
+    const tail = redactSensitive(redactSecrets(stderrTail.slice(-10).join("\n"))).text.trim();
     return `stdio backend exited before done (${status})${tail ? `: ${tail}` : ""}`;
 }
 

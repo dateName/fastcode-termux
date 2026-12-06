@@ -29,6 +29,7 @@ export class EventStream {
             session_id: this.sessionId,
             turn,
             ...event,
+            ...(typeof event.event === "string" ? { type: event.event } : {}),
         };
         this.sink(JSON.stringify(frame) + "\n");
     }
@@ -144,7 +145,7 @@ export function serializeAgentEvent(event: AgentEvent): Record<string, any> | un
                 ...(event.detail ? { detail: event.detail } : {}),
             };
         case "done":
-            return { event: "done", stopReason: event.stopReason, finalText: event.finalText };
+            return { event: "done", stopReason: event.stopReason, finalText: event.finalText, stop_reason: event.stopReason, final_text: event.finalText };
         default:
             return undefined;
     }

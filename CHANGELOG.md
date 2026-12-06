@@ -3,16 +3,17 @@
 本文件记录每个版本的用户可见变化。逐项的技术修复明细见 [PATCHES.md](PATCHES.md)。
 
 ## 0.1.9-beta.3（未发布）
-> 状态：worktree，未 commit/tag/发布；Windows CLI tests **22/22**、smoke **547/547**、hook **13/13**、security **24/24**；bundle 2,270,613 bytes。
+> 状态：worktree，未 commit/tag/发布；Windows CLI tests **26/26**、smoke **547/547**、hook **13/13**、security **24/24**；bundle 2,271,794 bytes。
 - **CLI X5（breaking）**：初始 prompt 改用 `-p/--prompt` 或 `fastcode -- <prompt>`；裸未知首词不再 fallthrough，直接 `exit 1` 并提示用法，避免拼错命令白烧模型请求
 - CLI X1/X1a/X1b/X2/X3/X4/X6/X7：未知 flag 前置失败、doctor 备份提示、resume picker 物理行、update 3s、SemVer、损坏会话 `corrupt`、compact `·`
 - **N1-05（C）**：headless session log 默认 `metadata`（只写事实/计数，不写输出正文）；`redacted`/`full` 显式可选，`1` 兼容映射 `redacted`，`off`/`0` 关闭
 - **I18N help**：`-h`/`--help`/`help` 按 `FASTCODE_LANG=zh` 输出完整中文；`/help` 的斜杠命令描述补中文，未覆盖项回退英文
-- **N1 hardening**：headless stdout、TUI 工具结果 session/display/toolResultsRef/diff、模型 history、hooks dispatch 使用 `redactSensitive`/`redactDeep`；streaming、规则缺口与历史明文仍开放
+- **Y1/Y2/Y6/Y7/Y8 + stdio/Y3 aliases**：规则 v2（短 `sk-`/Cookie/Authorization）、plain final/notice/error 脱敏、`--` 后 flag 当 prompt、未知 flag exit 1、N6/X2 编号文案对齐；Y3 summary turn 单调性修正、done snake_case 别名、帧 `type` 兼容别名（canonical 字段/C2 终态契约仍待定）；stdio stderr 走 `redactSensitive`
+- **N1 hardening**：headless stdout、TUI 工具结果/streaming/diff、模型 history（含 tool call args）、hooks dispatch 使用 `redactSensitive`/`redactDeep`；规则升级 v2（短 `sk-`/Cookie/Authorization）；unknown/历史/真实 PTY 仍开放
 - `/threads`：非整数/溢出显式标记 `clamped from <value>`
 - Ctrl+C：`ctrlCConfirmDecision()` 统一 3250ms 二次确认窗口
 - N7 33号 DoD 修正：`countChangedLines ≤ 2`、1 hunk、无需 >200 行审批
-- 未完成：N6 TUI PTY、N1 其余出口、N2–N4（按 38/40 边界）
+- 未完成：N6 picker/审批/登录三态 PTY 回归；X2 四组 PTY 已过；N6 Ctrl+C 已落地。N1 其余出口、N2–N4 按 38/40 边界
 
 ## 0.1.9-beta.2（2026-11-27，GitHub prerelease 已发布；npm 未发布）
 

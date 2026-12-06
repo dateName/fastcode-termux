@@ -987,3 +987,51 @@ node scripts/verify-artifacts.mjs # 5 guard markers in cli.js + guards.js, bundl
 - **覆盖**：命令用法、选项、数据目录、API key 环境变量、审批 UI；35 个斜杠命令描述。
 - **验证**：CLI tests 22/22（新增 zh/en `-h` 与 `/help` 中文描述断言）；smoke 547/547；hook 13/13；security 24/24；bundle 2,270,613。
 - **边界**：provider/model/doctor 等非帮助类命令输出仍以英文为主；未 commit/bump/发布。
+## 2026-12-06 — N1 TUI streaming/diff hardening
+
+- **改动**：`app.ts` 的 streaming assistant 使用 `redactSensitive`；`toolResultsRef`、session `diffs`、`oldText/newText` 使用 `redactDeep`/`redactSensitive`；diff 预览使用 `safeDiffs`。
+- **验证**：CLI 22/22；smoke 547/547；hook 13/13；security 24/24；bundle 2,270,654；`verify:artifacts` PASS。
+- **仍开放**：真实 TUI PTY、`full` session、历史明文、规则缺口、collection、stdio stderr。
+- **未 commit/bump/发布。**
+## 2026-12-06 — N1 redaction rules v2
+
+- **改动**：`sk-[A-Za-z0-9_-]{8,}` 覆盖短 key / `sk-proj-`；新增 `authorization-header` 与 `cookie-header`；`RULESET_VERSION=2`。
+- **验证**：CLI 26/26（新增 short sk/Authorization/Cookie）；smoke 547/547；hook 13/13；security 24/24；bundle 2,271,794。
+- **仍开放**：unknown/上下文级、历史明文迁移、collection、真实 TUI PTY。
+- **未 commit/bump/发布。**
+## 2026-12-06 — N1 model tool-call args redaction
+
+- **改动**：`runner.ts` 的模型 history 对 native/legacy tool call 参数使用 `redactDeep`；tool result 输出继续 `redactSensitive`。
+- **验证**：CLI 26/26；smoke 547/547；hook 13/13；security 24/24；bundle 2,271,794。
+- **仍开放**：unknown/上下文规则、历史明文、collection、真实 PTY。
+- **未 commit/bump/发布。**
+## 2026-12-06 — yq Y1/Y2/Y6/Y8
+
+- **Y1**：规则 v2，短 `sk-`/`sk-proj-`/Authorization/Cookie 命中。
+- **Y2**：plain `finalText`、notice、error 全部 `redactSensitive`。
+- **Y6**：`--` 后参数不再交给 meow 解析，作为 prompt。
+- **Y8**：CHANGELOG/NOW 的 N6/X2 编号文案对齐；N6 Ctrl+C 与 X2 resume picker 分开。
+- **验证**：CLI 26/26；smoke 547/547；hook 13/13；security 24/24；bundle 2,271,794。
+- **未修**：Y3（N3 帧契约）、Y7（exit code C2）、Y4（口径阶段 B 未全落）、Y5（环境边界）。
+## 2026-12-06 — yq Y7 unknown flag exit code
+
+- **改动**：`cli-main.ts` 在 meow 前扫描已知 flag；未知 flag 输出 `Unknown flag` 并 exit 1，与 `nosuchcmd` 的用户错误码对齐。
+- **验证**：CLI 26/26；smoke 547/547；hook 13/13；security 24/24；bundle 2,271,794。
+- **仍开放**：Y3 帧契约、Y4 39 口径全量、N1 历史/collection/PTY。
+- **未 commit/bump/发布。**
+## 2026-12-06 — yq Y3 summary turn
+
+- **改动**：headless summary 帧的 `turn`/`last_turn` 使用 `lastTurn + 1`，避免 checkpoint → done → summary 的 turn 回落。
+- **验证**：CLI 26/26；smoke 547/547；hook 13/13；security 24/24；bundle 2,271,794。
+- **仍开放**：done/summary 命名统一、max_turns exit code（C2）；Y4 39 口径全量。
+## 2026-12-06 — yq Y3 aliases + stdio stderr
+
+- **Y3**：`serializeAgentEvent(done)` 增加 `stop_reason`/`final_text` 别名；仍保留 `stopReason`/`finalText` 兼容。
+- **N1 stdio**：stdio 失败 stderr 使用 `redactSecrets` + `redactSensitive`。
+- **验证**：CLI 26/26；smoke 547/547；hook 13/13；security 24/24；bundle 2,271,794。
+- **仍开放**：`type` 统一、max_turns exit code（C2）、Y4 39 口径全量。
+## 2026-12-06 — Y3 type alias
+
+- **改动**：`EventStream.emit` 为每帧增加 `type`（等于 `event`），保留 `event` 作为 canonical；`done` 保留 camelCase + snake_case 别名。
+- **验证**：CLI 26/26；smoke 547/547；hook 13/13；security 24/24；bundle 2,271,794。
+- **仍开放**：`event` vs `type` canonical 选择、`max_turns` exit code（C2）。

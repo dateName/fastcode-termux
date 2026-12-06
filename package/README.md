@@ -577,7 +577,7 @@ npm publish --access public
 FastCode can edit files and run commands, so these boundaries stay on by default:
 
 - **Folder trust** — first run in a new folder asks for confirmation.
-- **File sandbox** — file tools stay inside the project; `../` and symlink escapes are rejected.
+- **File path policy (not an OS sandbox)** — file tools stay inside the project; `../` and symlink escapes are rejected; shell commands still run with user privileges.
 - **Dangerous commands** — destructive commands, credential access and sensitive-data egress are blocked or sent for approval.
 - **Approval** — sensitive or large edits require approval; without a resolver they fail closed.
 - **Output limits** — console and model output are capped to keep a runaway command from flooding the session.
