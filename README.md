@@ -8,7 +8,7 @@ FastCode connects to your model provider and can read files, make edits, run she
 |---|---|
 | Command | `fastcode` (short alias `fc`) |
 | Data dir | `~/.fastcode` (override with `FASTCODE_HOME`) |
-| Source | https://github.com/dateName/fastcode-termux |
+| Source | https://github.com/dateName/fastcode-termux/ |
 | Docs | [Configuration](docs/CONFIGURATION.md) · [Architecture](docs/ARCHITECTURE.md) · [Troubleshooting](RUNBOOK.md) |
 
 **中文文档 → [README.zh.md](README.zh.md)**
