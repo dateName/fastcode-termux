@@ -3,8 +3,8 @@
 目标平台优先级：Termux（Android） > Linux/macOS > Windows。
 所有方式都要求已安装 Node.js 18.17 及以上。
 
-> 当前工作树：`0.1.9-beta.4`（未发布；基于 0.1.8 + P4–P9 harness + B29–B45 + H1/H2/H3 + N1 加固/帮助中文化 + D3/48/T01–T08/CI）。
-> GitHub prerelease、tag 和 `release/` 资产仍为 `v0.1.9-beta.3`；npm 未发布。
+> 当前版本：`0.1.9-beta.4`（GitHub prerelease 已发布；基于 0.1.8 + P4–P9 harness + B29–B45 + H1/H2/H3 + N1 加固/帮助中文化 + D3/48/T01–T08/CI）。
+> tag `v0.1.9-beta.4`；`release/` beta.4 资产由 Release workflow 构建并上传；npm 未发布。
 > npm `latest` 为 0.1.8；`beta` 仍为 Release workflow 误发的 0.1.9-beta.1（token 401，尚未回退）。GitHub Release 与 npm 的实际状态以外部查询为准。
 
 ## 0. 先确认 Node 与 git

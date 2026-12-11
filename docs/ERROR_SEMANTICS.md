@@ -1,6 +1,6 @@
 # 错误语义与退出码
 
-> 状态：工作树 0.1.9-beta.4（GitHub prerelease 仍为 2026-12-06 的 beta.3；工具层 2026-12-11）。本文是失败路径的权威说明；工具/守卫/审批细节仍以 `ARCHITECTURE.md`、`CONFIGURATION.md` 为准。
+> 状态：0.1.9-beta.4（GitHub prerelease 已发布；工具层 2026-12-11）。本文是失败路径的权威说明；工具/守卫/审批细节仍以 `ARCHITECTURE.md`、`CONFIGURATION.md` 为准。
 
 ## 1. 原则
 

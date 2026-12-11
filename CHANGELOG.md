@@ -2,9 +2,9 @@
 
 本文件记录每个版本的用户可见变化。逐项的技术修复明细见 [PATCHES.md](PATCHES.md)。
 
-## 0.1.9-beta.4（工作树，未发布）
+## 0.1.9-beta.4（2026-12-11，GitHub prerelease 已发布；npm 未发布）
 
-> 状态：`package.json` 已 bump 到 `0.1.9-beta.4`；GitHub prerelease、tag 和 `release/` 资产仍为 `v0.1.9-beta.3`；npm 未发布。包含 D3/48 工具入口、T01–T08 测试扩展、CI polish 与 packed-install。
+> 状态：`package.json` = `0.1.9-beta.4`；tag `v0.1.9-beta.4`；GitHub prerelease 已发布（4 个附件，Release workflow 构建）；npm 未发布。包含 D3/48 工具入口、T01–T08 测试扩展、CI polish 与 packed-install。
 > 验证（Windows）：CLI 36/36、smoke 568/568、hook 13/13、security 25/25、bundle 2,276,925；POSIX/Termux 未实跑。
 
 - **D3/C2**：canonical `type`/`event`、done snake_case、summary 同 turn、运行期非 complete exit 2、`max_turns=2`

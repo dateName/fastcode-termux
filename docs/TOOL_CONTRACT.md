@@ -1,6 +1,6 @@
 # 工具契约（工作树）
 
-> 状态：2026-12-11，`0.1.9-beta.4` 工作树（GitHub prerelease 仍为 beta.3）；用于 48 工具入口/返回值契约。
+> 状态：2026-12-11，`0.1.9-beta.4`（GitHub prerelease 已发布）；用于 48 工具入口/返回值契约。
 > 本文只定义工具层契约；进程退出码仍以 `ERROR_SEMANTICS.md` 为准。
 
 ## 1. ToolResult

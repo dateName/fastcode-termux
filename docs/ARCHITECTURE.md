@@ -1,6 +1,6 @@
 # FastCode 架构说明
 
-> 版本：见 `package/package.json`（工作树 0.1.9-beta.4；GitHub prerelease/tag/资产仍为 `v0.1.9-beta.3`；npm 未发布）
+> 版本：见 `package/package.json`（0.1.9-beta.4；tag `v0.1.9-beta.4`、GitHub prerelease 已发布；npm 未发布）
 > 适用：`package/src` 当前源码树与 `dist/cli.js` 构建产物
 > 维护：改模块、命令、环境变量或安全语义时同步本文件
 

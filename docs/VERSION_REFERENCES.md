@@ -6,7 +6,7 @@
 ## 1. 规则
 
 1. **唯一源**：`package/package.json` 的 `version`。`package-lock.json` 由 `npm version` 生成，不手改。
-2. **允许硬编码当前版本**（以下当前状态锚点，合计 22 行，以 `version-anchors` 输出为准）：发布说明标题、当前状态头、运维包版本、审计报告标题等。
+2. **允许硬编码当前版本**（以下当前状态锚点，合计 33 行，以 `version-anchors` 输出为准）：发布说明标题、当前状态头、运维包版本、审计报告标题等。
 3. **不硬编码**：
    - 安装命令用 `@beta` 或 `@<version>`；发布版本状态用 `npm view … dist-tags`。
    - 发布资产文件名、tag 命令、GitHub Release 命令用 `<version>` 占位符。
@@ -14,7 +14,7 @@
    - 历史版本（0.1.8-beta.2 / 0.1.8-beta.1 / 0.1.8-beta.0 / 0.1.7 / 0.1.6）是历史，不随当前版本替换。
 4. **状态 vs 版本**：`release/`、npm `beta`、`latest` 是发布状态，写“上一批/见 dist-tags”，不复制具体版本。
 
-## 2. 当前锚点（2026-12-11 实测 22 行）
+## 2. 当前锚点（2026-12-11 实测 33 行）
 
 | 文件 | 行 | 角色 | 处理 |
 |---|---:|---|---|
@@ -36,7 +36,7 @@
 | `RUNBOOK.md` | 18 | 运维包版本 | 随版本 |
 | `脑图.md` | 5, 34, 743 | 当前基线 / 发布态 / 一句话方向 | 随版本 |
 
-> `version-anchors` 按文本命中计数，当前 22 行；`README` / `README.zh` / `package/README` 不硬编码当前版本，使用 `@beta`、`<version>` 或实际 dist-tags。
+> `version-anchors` 按文本命中计数，当前 33 行；`README` / `README.zh` / `package/README` 不硬编码当前版本，使用 `@beta`、`<version>` 或实际 dist-tags。
 
 ### 已改为占位符/引用（不要再写死）
 

@@ -42,10 +42,10 @@
 | CI workflows | **YAML parse PASS** | `verify.yml` Ubuntu/Windows matrix + packed-install；`published-install-smoke.yml`；GitHub Actions 未实跑 |
 | T01–T08 tracking | **部分** | `config/kai/gd/61_T01-T08_测试扩展跟踪.md`；Windows 可做项已推进，T05/T06/T07 仍缺契约/环境 |
 | SDK 包内容 | `dist/lib.js` / `dist/lib.d.ts` / `dist/public/types.d.ts` | `npm pack --dry-run`；`prepack` 触发 build |
-| 版本 | 0.1.9-beta.4 工作树 | 已 bump；GitHub prerelease/tag/资产仍为 `v0.1.9-beta.3`；npm 未发布 |
-| npm dist-tags | latest=0.1.8；beta=0.1.9-beta.1 | 2026-12-06 查询；beta.3 E404（未发布） |
-| GitHub Release | **v0.1.9-beta.3（prerelease）** | 2026-12-06；4 个附件（tar.gz/zip/tgz/SHA256SUMS） |
-| `release/` | **0.1.9-beta.3 本地资产** | 已上传到 GitHub Release；npm 未发布 |
+| 版本 | 0.1.9-beta.4 | tag `v0.1.9-beta.4`；GitHub prerelease 已发布；npm 未发布 |
+| npm dist-tags | latest=0.1.8；beta=0.1.9-beta.1 | 2026-12-06 查询；beta.4 未发布 |
+| GitHub Release | **v0.1.9-beta.4（prerelease）** | 2026-12-11；4 个附件（tar.gz/zip/tgz/SHA256SUMS） |
+| `release/` | **0.1.9-beta.4 本地资产** | 已同步到 GitHub Release；npm 未发布 |
 
 ## 2. 复跑命令
 
