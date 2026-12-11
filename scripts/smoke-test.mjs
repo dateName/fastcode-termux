@@ -3,7 +3,7 @@
  * FastCode smoke test — structural and behavioural checks on the compiled package.
  * Usage (from the project root):  node scripts/smoke-test.mjs
  */
-import { readdirSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, linkSync, existsSync, writeFileSync, readFileSync, chmodSync, statSync } from "node:fs";
+import { readdirSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, linkSync, existsSync, writeFileSync, readFileSync, chmodSync, statSync, realpathSync } from "node:fs";
 import { copyFile as fsCopyFile, open as fsOpen, rename as fsRename } from "node:fs/promises";
 import { join, dirname, resolve } from "node:path";
 import { tmpdir } from "node:os";
@@ -1261,7 +1261,7 @@ if (gitAvailable) {
     execFileSync("git", ["commit", "-m", "init"], { cwd: worktreeRepo, stdio: "ignore" });
     const created = worktreeModule.createWorktree(worktreeRepo, "smoke-wt");
     ok("worktree create/list works", existsSync(created.path) &&
-        worktreeModule.listWorktrees(worktreeRepo).some((entry) => resolve(entry.path) === resolve(created.path)), JSON.stringify(created));
+        worktreeModule.listWorktrees(worktreeRepo).some((entry) => realpathSync.native(entry.path).toLowerCase() === realpathSync.native(created.path).toLowerCase()), JSON.stringify(created));
     writeFileSync(join(created.path, "a.txt"), "changed", "utf8");
     writeFileSync(join(created.path, "blob.bin"), Buffer.from([0, 1, 2, 3, 255]));
     execFileSync("git", ["add", "a.txt", "blob.bin"], { cwd: created.path, stdio: "ignore" });

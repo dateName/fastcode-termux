@@ -20,7 +20,7 @@ const egressPath = join(root, "package", "dist", "agent", "policy", "egress.js")
 const WORKFLOW_REQUIREMENTS = [
     "pull_request",
     "push:",
-    "node-version: 24",
+    "node-version: ${{ matrix.node }}",
     "npm run check",
     "verify:artifacts",
     "verify-gate.mjs",
