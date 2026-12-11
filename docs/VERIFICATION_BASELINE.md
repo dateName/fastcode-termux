@@ -9,8 +9,8 @@
 
 | 项 | 结果 | 范围 / 备注 |
 |---|---|---|
-| Windows smoke | **547/547** | 2026-11-27，Windows，Node 24.20.0；含 H2 logPath 断言 |
-| H1 hook tests (H1a-1 + H1a-2 + H1a-3 + H1b) | **13 passed** | 2026-11-27，Windows；9 runTask + 2 headless CLI + 2 H1a-2 mtime；含 soft/hard/load-error/default-off/tool-event/IPC-readback |
+| Windows smoke | **547/547** | 2026-12-06 复跑，Windows，Node 24.20.0；含 H2 logPath 断言 |
+| H1 hook tests (H1a-1 + H1a-2 + H1a-3 + H1b) | **13 passed** | 2026-12-06 复跑，Windows；9 runTask + 2 headless CLI + 2 H1a-2 mtime；含 soft/hard/load-error/default-off/tool-event/IPC-readback |
 | CLI C0/C1 + I18N + N1/Y tests | **26 passed** | 2026-12-06，Windows；flags/picker/update/semver/prompt/unknown/corrupt/compact/threads/Ctrl+C/headless tiers/zh-en help/rules v2/Y2 plain/Y6 --/Y7 flag exit |
 | N1-05 headless log tiers | **PASS** | 2026-12-05; default `metadata`; `redacted`/`full`/`off` CLI test |
 | N1 display hardening | **PASS** | 2026-12-05; headless stdout + TUI tool result display/session/toolResultsRef/diff |
@@ -33,13 +33,13 @@
 | POSIX smoke | **547（预计）** | 未实跑 |
 | Termux | **281（历史）** | 2026-11-06 记录，未复跑 |
 | 0.1.6-beta 历史 | 212 | 仅历史记录 |
-| bundle | **2,271,794 bytes** | `dist/cli.js`（beta.3 worktree + CLI C0/C1 + N5/N6/X5/X6 + N1 加固 + I18N help；未发布） |
+| bundle | **2,271,794 bytes** | `dist/cli.js`（beta.3 + CLI C0/C1 + N5/N6/X5/X6 + N1 加固 + I18N help；GitHub prerelease 已发布，npm 未发布） |
 | security | **24 passed / 0 failed / 24 checks** | Windows；2 SKIP：symlink、POSIX mode |
 | `verify:artifacts` | PASS | 5 guard markers |
 | `verify:gate --self-test` | PASS | |
 | SDK 包内容 | `dist/lib.js` / `dist/lib.d.ts` / `dist/public/types.d.ts` | `npm pack --dry-run`；`prepack` 触发 build |
 | 版本 | 0.1.9-beta.3 | 提交 `a4e45c6`、tag `v0.1.9-beta.3`；GitHub prerelease 已发布；npm beta.3 未发布 |
-| npm dist-tags | latest=0.1.8；beta=0.1.9-beta.1 | 2026-11-27 查询；beta.2 未发布 |
+| npm dist-tags | latest=0.1.8；beta=0.1.9-beta.1 | 2026-12-06 查询；beta.3 E404（未发布） |
 | GitHub Release | **v0.1.9-beta.3（prerelease）** | 2026-12-06；4 个附件（tar.gz/zip/tgz/SHA256SUMS） |
 | `release/` | **0.1.9-beta.3 本地资产** | 已上传到 GitHub Release；npm 未发布 |
 

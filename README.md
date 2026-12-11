@@ -513,6 +513,7 @@ Or manually:
 ```bash
 gh release create v<version> -t "FastCode <version>" \
   release/fastcode-portable-<version>.tar.gz \
+  release/fastcode-portable-<version>.zip \
   release/datename-fastcode-termux-<version>.tgz \
   release/SHA256SUMS
 ```

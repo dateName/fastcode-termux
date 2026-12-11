@@ -508,6 +508,7 @@ git push origin v<version>        # 触发 Actions：构建 + 打包 + 上传 Re
 ```bash
 gh release create v<version> -t "FastCode <version>" \
   release/fastcode-portable-<version>.tar.gz \
+  release/fastcode-portable-<version>.zip \
   release/datename-fastcode-termux-<version>.tgz \
   release/SHA256SUMS
 ```

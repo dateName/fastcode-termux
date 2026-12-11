@@ -143,6 +143,7 @@ Windows：
     # 手动兜底（无 Actions 时）：
     gh release create v<version> -t "FastCode <version>" \
       release/fastcode-portable-<version>.tar.gz \
+      release/fastcode-portable-<version>.zip \
       release/datename-fastcode-termux-<version>.tgz \
       release/SHA256SUMS
 
