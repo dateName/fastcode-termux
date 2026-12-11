@@ -37,9 +37,9 @@
 | 48 tool contract | **PASS（Windows 子集）** | 2026-12-11；`toolCatalogHash=24ab5ac5` 未变；未知/缺失/错型参数与缺 schema fail-closed；errno→retryable 矩阵；`elapsedMs`；write/append/replace/copy `receipt`、apply_patch `receipts`；receipt hash8 黄金向量；`/tools` 由 schema 生成；失败结果归一化 `code/retryable`；shell 保留窗口截断标记；artifact gate 含 5 个产物、9 个 CLI 运行时标记、4 个负向 self-test |
 | security | **25 passed / 0 failed / 25 checks** | Windows；2 SKIP：symlink、POSIX mode |
 | `verify:artifacts` | PASS | 5 个产物 / 9 CLI markers / 4 负向 self-test |
-| packed install smoke | **PASS** | 2026-12-11；`npm pack` + 临时 prefix 安装 + `--version`/`-h`；GitHub Actions 未实跑 |
+| packed install smoke | **PASS** | 2026-12-11；本地 + main Verify 均通过 `npm pack`/临时安装/`--version`/`-h` |
 | `verify:gate --self-test` | PASS | |
-| CI workflows | **YAML parse PASS** | `verify.yml` Ubuntu/Windows matrix + packed-install；`published-install-smoke.yml`；GitHub Actions 未实跑 |
+| CI workflows | **PASS（main）** | `verify.yml` main Ubuntu/Windows 成功；`published-install-smoke` 成功；tag 的旧 Verify 失败记录保留 |
 | T01–T08 tracking | **部分** | `config/kai/gd/61_T01-T08_测试扩展跟踪.md`；Windows 可做项已推进，T05/T06/T07 仍缺契约/环境 |
 | SDK 包内容 | `dist/lib.js` / `dist/lib.d.ts` / `dist/public/types.d.ts` | `npm pack --dry-run`；`prepack` 触发 build |
 | 版本 | 0.1.9-beta.4 | tag `v0.1.9-beta.4`；GitHub prerelease 已发布；npm 未发布 |

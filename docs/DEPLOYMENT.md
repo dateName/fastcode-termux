@@ -165,7 +165,7 @@ CI：
 
 - `.github/workflows/verify.yml`：Ubuntu + Windows matrix、检查、安全、artifact self-test、packed-install
 - `.github/workflows/published-install-smoke.yml`：定时/手动安装已发布 npm 包
-- 当前 GitHub Actions 尚未实际运行；本地 packed-install PASS
+- main Verify 成功（Ubuntu/Windows）；published-install-smoke 成功；tag 的旧 Verify 失败记录保留；本地 packed-install PASS
 
 ## 配置 API Key
 

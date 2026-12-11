@@ -85,7 +85,7 @@
 | 写后证据 | `agent/tools/receipt.ts`、write/append/replace/copy/apply_patch | `receipt{path,bytes,hash8}` / `receipts[]`；ToolResult 增加 elapsedMs |
 | 工具文档 | `commands/tools.ts` | `/tools` 由 schema 生成；shell 256KB 保留窗口截断写 `droppedChars` 标记 |
 | 帮助 | `i18n/cli-help.ts` | `-h` 中英文增加全局更新/卸载命令与删除 `~/.fastcode` 数据说明 |
-| CI | `.github/workflows/verify.yml`、`published-install-smoke.yml`、`scripts/smoke-packed-install.mjs` | Ubuntu+Windows matrix；artifact negative self-test；packed install smoke；published 包定时/手动安装 smoke |
+| CI | `.github/workflows/verify.yml`、`published-install-smoke.yml`、`scripts/smoke-packed-install.mjs` | Ubuntu+Windows matrix；artifact negative self-test；packed install smoke；published 包定时/手动安装 smoke；main Verify 成功，tag 旧 Verify 失败记录保留 |
 | 回归 | `scripts/smoke-test.mjs`、`scripts/cli-tests.test.mjs`、`package/scripts/verify-artifacts.mjs` | 参数校验/errno 矩阵/receipt 黄金向量/append+replace+apply receipt/`/tools`/normalize/shell 截断/help/artifact 5 files / 9 CLI markers / 4 self-tests；`toolCatalogHash=24ab5ac5` 未变 |
 
 验证（2026-12-11）：CLI 36/36、smoke 568/568、hook 13/13、security 25/25、bundle 2,276,925、`verify:artifacts` PASS；未 commit。
