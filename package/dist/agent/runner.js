@@ -517,6 +517,7 @@ function toolResultMeta(result) {
     return {
         sideEffects: result.sideEffects,
         ...(result.code ? { code: result.code } : {}),
+        ...(result.retryable !== undefined ? { retryable: result.retryable } : {}),
         ...(result.hint ? { hint: result.hint } : {}),
         ...(result.truncated !== undefined ? { truncated: result.truncated } : {}),
         ...(result.totalLines !== undefined ? { totalLines: result.totalLines } : {}),
@@ -535,6 +536,9 @@ function toolResultMeta(result) {
         ...(result.diffs ? { diffs: result.diffs } : {}),
         ...(result.atomic === false ? { atomic: false } : {}),
         ...(result.check ? { check: result.check } : {}),
+        ...(result.receipt ? { receipt: result.receipt } : {}),
+        ...(result.receipts && result.receipts.length > 0 ? { receipts: result.receipts } : {}),
+        ...(result.elapsedMs !== undefined ? { elapsedMs: result.elapsedMs } : {}),
     };
 }
 function trackSideEffects(activeFiles, sideEffects) {

@@ -13,23 +13,31 @@ export const EVENT_STREAM_VERSION = 1;
 export class EventStream {
     private seq = 0;
     private turn = 1;
+    private lastEmittedTurn = 1;
     constructor(private readonly sessionId: string, private readonly sink: (line: string) => void = (line) => process.stdout.write(line)) {}
 
     setTurn(turn: number): void {
         if (Number.isFinite(turn) && turn > 0)
-            this.turn = Math.floor(turn);
+            this.turn = Math.max(this.turn, Math.floor(turn));
     }
 
     emit(event: Record<string, any>, turn = this.turn): void {
         this.seq += 1;
+        const requestedTurn = Number.isFinite(turn) ? Math.floor(turn) : this.turn;
+        const emittedTurn = Math.max(1, this.lastEmittedTurn, requestedTurn);
+        this.lastEmittedTurn = emittedTurn;
+        this.turn = Math.max(this.turn, emittedTurn);
+        const type = typeof event.type === "string"
+            ? event.type
+            : typeof event.event === "string" ? event.event : undefined;
+        const normalized = type ? { ...event, type, event: type } : event;
         const frame = {
             v: EVENT_STREAM_VERSION,
             seq: this.seq,
             ts: new Date().toISOString(),
             session_id: this.sessionId,
-            turn,
-            ...event,
-            ...(typeof event.event === "string" ? { type: event.event } : {}),
+            turn: emittedTurn,
+            ...normalized,
         };
         this.sink(JSON.stringify(frame) + "\n");
     }
@@ -68,6 +76,7 @@ export function serializeAgentEvent(event: AgentEvent): Record<string, any> | un
                 output: event.output,
                 ...(event.sideEffects ? { side_effects: event.sideEffects } : {}),
                 ...(event.code ? { code: event.code } : {}),
+                ...(event.retryable !== undefined ? { retryable: event.retryable } : {}),
                 ...(event.hint ? { hint: event.hint } : {}),
                 ...(event.truncated !== undefined ? { truncated: event.truncated } : {}),
                 ...(event.totalLines !== undefined ? { total_lines: event.totalLines } : {}),
@@ -86,6 +95,9 @@ export function serializeAgentEvent(event: AgentEvent): Record<string, any> | un
                 ...(event.diffs ? { diffs: event.diffs } : {}),
                 ...(event.atomic === false ? { atomic: false } : {}),
                 ...(event.check ? { check: event.check } : {}),
+                ...(event.receipt ? { receipt: event.receipt } : {}),
+                ...(event.receipts ? { receipts: event.receipts } : {}),
+                ...(event.elapsedMs !== undefined ? { elapsed_ms: event.elapsedMs } : {}),
             };
         case "loop_detected":
             return {

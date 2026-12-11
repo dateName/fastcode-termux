@@ -10,6 +10,7 @@ export declare class ToolRegistry {
     list(): Tool[];
     approve(call: ToolCall, ctx: ToolCtx): ApprovalDecision;
     execute(call: ToolCall, ctx: ToolCtx): Promise<ToolResult>;
+    private executeRaw;
 }
 export declare const registry: ToolRegistry;
 export declare function runAgentTool(call: ToolCall, cwd?: string, options?: {

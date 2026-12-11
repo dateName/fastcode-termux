@@ -31,7 +31,7 @@ export function toolSchemas(): ToolSchema[] {
         schema("apply_patch", "Apply a multi-file patch (*** Begin Patch ... *** End Patch).", {
             patch: { type: "string" },
         }, ["patch"]),
-        schema("copy_file", CWD_NOTE, {
+        schema("copy_file", `Copy a file. ${CWD_NOTE}`, {
             from: { type: "string" },
             to: { type: "string" },
             overwrite: { type: "boolean", description: "Replace an existing target explicitly (default false)." },

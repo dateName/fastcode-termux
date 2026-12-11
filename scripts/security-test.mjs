@@ -130,6 +130,8 @@ delete process.env.FASTCODE_ALLOW_DANGEROUS;
 check("SEC-SHELL-08", "FASTCODE_ALLOW_DANGEROUS cannot bypass Hard Block", dangerousBypass.action === "hard_block", JSON.stringify(dangerousBypass));
 const malformed = guards.evaluateShellCommand('rm -rf / "unterminated');
 check("SEC-SHELL-09", "malformed shell cannot downgrade a Hard Block", malformed.action === "hard_block", JSON.stringify(malformed));
+const shellCwd = await tool("shell", { command: "pwd", cwd: outside });
+check("SEC-SHELL-10", "shell cwd cannot move outside the sandbox", shellCwd.ok === false && !String(shellCwd.output).includes(outside), JSON.stringify(shellCwd));
 
 // S3: sensitive data and egress ---------------------------------------------
 const envOverwrite = await tool("write_file", { path: ".env", content: "SECRET=x" });

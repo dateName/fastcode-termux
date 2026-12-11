@@ -4,6 +4,7 @@ import { buildStructuredDiff, structuredDiffFields } from "../../lib/values.js";
 import { countChangedLines, unifiedDiff } from "../../lib/diff.js";
 import { approveLargeEdit } from "./edit-approval.js";
 import { existingMode, sandboxWritePath } from "./paths.js";
+import { fileReceipt } from "./receipt.js";
 import { invalid, optionalNumber, prepareWritePath, requiredString } from "./validate.js";
 function countOccurrences(source, find) {
     if (!find)
@@ -68,6 +69,7 @@ export const replaceInFileTool = {
         return {
             ok: true,
             output: `replaced ${count} occurrence(s) in ${file}`,
+            receipt: fileReceipt(file, next),
             ...(written.atomic === false ? { atomic: false, hint: "atomic rename unavailable; fallback copy used" } : {}),
             matches: count,
             sideEffects: { touched: [file] },

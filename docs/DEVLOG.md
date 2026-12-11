@@ -1,7 +1,7 @@
 # 开发日志（DEVLOG）
 
 > 项目：fastcode-termux（`dateName/fastcode-termux`）
-> 当前开发线：**0.1.9-beta.3**（基于 0.1.8 + P4–P9 harness；提交 `a4e45c6`、tag `v0.1.9-beta.3`、GitHub prerelease 已发布；npm `latest` 仍为 0.1.8，`beta` 见 npm）；历史条目中的 0.1.6-beta / 0.1.8-beta.0 / 0.1.8-beta.1 / 0.1.8-beta.2 / 0.1.8-beta.3 / 0.1.8-beta.4 保持不变
+> 当前开发线：**0.1.9-beta.4 工作树**（GitHub prerelease/tag 仍为 `v0.1.9-beta.3`；基于 0.1.8 + P4–P9 harness；npm `latest` 仍为 0.1.8，`beta` 见 npm）；历史条目中的 0.1.9-beta.3 / 0.1.6-beta / 0.1.8-beta.0 / 0.1.8-beta.1 / 0.1.8-beta.2 / 0.1.8-beta.3 / 0.1.8-beta.4 保持不变
 > 基线提交：`43c8835`（0.1.6 交接基线）
 > 本轮工程改造：`630eae3`、`0bedcb5`、`05f833d`、`1e746cc`（2026-10-23）
 > 适用平台：Termux / Android、Linux、macOS、Windows
@@ -1042,3 +1042,17 @@ node scripts/verify-artifacts.mjs # 5 guard markers in cli.js + guards.js, bundl
 - **npm**：未发布；`latest=0.1.8`，`beta=0.1.9-beta.1` 误发未回退。
 - **验证**：typecheck/lint/build、smoke 547/547、hook 13/13、security 24/24、CLI 26/26、verify:artifacts bundle 2,271,794。
 - **仍开放**：Y3 canonical/C2 exit code、Y4 39 口径、N1 历史/unknown/collection/真实 PTY、N2–N4、N6 三态 PTY。
+## 2026-12-06 — D3-F/X1/X2 frame and exit contract
+
+- **批准**：用户同意 D3-F（canonical `type`）、D3-X1（运行期失败 exit 2）、D3-X2（max_turns=2）。
+- **改动**：EventStream `type`/`event` 归一化、turn 单调；headless done/summary 使用终态 turn；退出码映射 0/1/2/3；plain done 空文本也设置退出码；gate 入站接受 `type`。
+- **验证**：CLI tests 35/35（新增 max_turns exit 2 + summary turn）；smoke 547/547；hook 13/13；security 24/24；bundle 2,272,157。
+- **未做**：npm 发布；GitHub release 资产仍是上一构建（未重新上传）。
+## 2026-12-11 · 48 工具入口第一切片
+
+- **改动**：新增 `agent/tool-contract.ts`，registry 在 prepare 前用 `tool-schemas` 校验未知/缺失/错型参数；缺少 schema 也 fail-closed；新增 `agent/tools/error-codes.ts` 单源元数据与 errno→code/retryable；`ToolResult` 增加 `elapsedMs`；新增 `IO_FAILED/STORAGE_FULL/BUSY/TIMEOUT/UNAVAILABLE` 字符串码；write/append/replace/copy 增加 `receipt{path,bytes,hash8}`，apply_patch 增加 `receipts[]`；runner/event-stream 转发 `receipt(s)`/`elapsedMs`；失败结果经 `normalizeToolResult` 补 `code/retryable`；shell 保留窗口截断标记 `droppedChars`；`/tools` 改由 schema 生成；补 receipt 黄金向量、append/replace/apply receipt、errno 矩阵、protocol_error E2E 与 artifact 5 产物/4 self-test。
+- **兼容**：`toolCatalogHash=24ab5ac5` 未变；未改 9999、未动 N2。
+- **帮助**：`fastcode -h` 中英文新增全局更新/卸载命令，以及删除 `~/.fastcode` 数据的说明；CLI help 断言覆盖。
+- **CI**：verify 增加 Ubuntu/Windows matrix、artifact self-test、packed-install；新增 published-install-smoke workflow；本地 packed-install PASS。
+- **验证**：CLI 36/36；smoke 568/568；hook 13/13；security 25/25；bundle 2,276,925；verify:artifacts PASS。
+- **未做**：rawRef 模型侧路径；worktree 未 commit。

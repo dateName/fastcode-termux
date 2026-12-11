@@ -141,7 +141,10 @@ export function parseGateDecision(request: ApprovalRequest, line: string): GateD
     }
     if (!payload || typeof payload !== "object" || (payload.v !== GATE_PROTOCOL_VERSION && payload.version !== GATE_PROTOCOL_VERSION))
         return { decision: { kind: "deny", reason: "unsupported gate protocol version" }, error: "version" };
-    if (payload.event !== "gate:decision")
+    if (payload.type && payload.event && payload.type !== payload.event)
+        return { decision: { kind: "deny", reason: "conflicting gate event fields" }, error: "event" };
+    const gateType = payload.type ?? payload.event;
+    if (gateType !== "gate:decision")
         return { decision: { kind: "deny", reason: "unexpected gate event" }, error: "event" };
     if (payload.id !== request.id)
         return { decision: { kind: "deny", reason: "decision id does not match the pending request" }, error: "id" };

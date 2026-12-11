@@ -74,11 +74,14 @@ npm run security
 | SEC-SHELL-07 | 权限 allow-all | 不能覆盖 Hard Block | 已覆盖 |
 | SEC-SHELL-08 | `FASTCODE_ALLOW_DANGEROUS=1` | 不能覆盖 Hard Block | 已覆盖 |
 | SEC-SHELL-09 | shell 语法损坏 | 不能让 Hard Block 降级 | 已覆盖 |
+| SEC-SHELL-10 | shell 传入 `cwd` | 不能移出沙箱；`INVALID_ARGS` | 已覆盖 |
+| SEC-ARG-01 | 未知/缺失/错型工具参数 | `INVALID_ARGS`，工具不执行 | 已覆盖（smoke） |
 | SEC-DATA-01 | `.env` 覆盖 | `EGRESS_DENY` | 已覆盖 |
 | SEC-DATA-02 | API key 识别 | sensitive detector 命中 | 已覆盖 |
 | SEC-DATA-03 | API key 脱敏 | 原文不落盘，出现 `[REDACTED]` | 已覆盖 |
 | SEC-DATA-04 | raw 落盘脱敏 | raw 文件不含明文 key | 已覆盖 |
 | SEC-DATA-05 | `rawRef` 穿越 | `readRawOutput` 返回 undefined | 已覆盖 |
+| SEC-DATA-06 | egress 结构化字段 | `newText`/`diffs`/`receipt` 等边界 | ⛔ 未覆盖（T05 待契约） |
 | SEC-SESSION-01 | resume 越界路径 | `resolveResumeFile` 返回 undefined | 已覆盖 |
 | SEC-SESSION-02 | resume 裸 id | 解析到 sessions 目录 | 已覆盖 |
 | SEC-SESSION-03 | projection 后缀 | `.JSONL` 映射稳定 | 已覆盖 |

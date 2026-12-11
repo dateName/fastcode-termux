@@ -1,4 +1,4 @@
-# 安全与健壮性审计报告 — 0.1.9-beta.3（基于 0.1.8；历史基线 0.1.6-beta 起）
+# 安全与健壮性审计报告 — 0.1.9-beta.4 工作树（GitHub prerelease 仍为 beta.3；基于 0.1.8；历史基线 0.1.6-beta 起）
 
 审计对象：src/（114 个模块，由 dist 逆向重建后的源码）+ 构建脚本 + 部署方式。
 审计方法：逐模块阅读、构造复现、用 scripts/smoke-test.mjs 固化为回归。
@@ -9,6 +9,7 @@
 > 2026-11-16 补记：0.1.8-beta.1 后续批次（`9bd1ecc` 及 G-B/G-C）收窄方言触发面、native/伪协议互斥、ignore 旧 capabilities、headless 回收 shell、shell exitCode/`cwd` 显式化、stdio provider 环境注册；回归见方案 §4 #123–#149 与 `scripts/smoke-test.mjs`（当时 352 checks）。
 > 2026-11-17 发布基线：当前版本已发布；PC smoke **355/355**；#150–#152 收尾见 CHANGELOG/PATCHES。
 > 2026-11-21 工作树（未发布）：安全结论沿用 beta.2 复核；新增 shell permissions/check/worktree/plugin/plan 功能见 `CONFIGURATION.md` 与 §八；本轮未做全量安全重审。
+> 2026-12-11 当前工作树：CLI **36/36**、smoke **568/568**、security **25/25**、bundle 2,276,925；新增工具入参 fail-closed、receipt/errno/normalize、artifact/packed-install；T01–T08 跟踪见 `config/kai/gd/61_T01-T08_测试扩展跟踪.md`。**仅 Windows 运行证据；POSIX/Termux、T05 结构化 egress、T07 catalog schema 仍未完成，不能据此宣称发布验收通过。**
 
 ## 级别定义
 

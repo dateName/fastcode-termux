@@ -24,6 +24,7 @@ class ShellJob {
     startedAt = Date.now();
     output = "";
     delivered = 0;
+    dropped = 0;
     status = "running";
     exitCode;
     nextPollMs = 1000;
@@ -55,6 +56,7 @@ class ShellJob {
         if (this.output.length > OUTPUT_LIMIT) {
             const over = this.output.length - OUTPUT_LIMIT;
             this.output = this.output.slice(over);
+            this.dropped += over;
             this.delivered = Math.max(0, this.delivered - over);
         }
         this.notify();
@@ -339,6 +341,7 @@ export async function executeShellCommand(command, cwd, options = {}) {
             ok: true,
             status: "running",
             output: job.takeOutput(),
+            droppedChars: job.dropped,
             sessionId: job.id,
             nextPollMs: job.nextPollMs,
         };
@@ -363,6 +366,7 @@ async function pollOnce(job, waitMs) {
         ok: job.status === "done" || job.status === "running",
         status: job.status,
         output,
+        droppedChars: job.dropped,
         exitCode: job.exitCode,
         sessionId: job.id,
         nextPollMs: job.nextPollMs,
@@ -587,6 +591,7 @@ function syncResult(job) {
         ok: job.status === "done",
         status: job.status,
         output: job.takeOutput(),
+        droppedChars: job.dropped,
         exitCode: job.exitCode,
         sessionId: job.id,
         nextPollMs: job.nextPollMs,

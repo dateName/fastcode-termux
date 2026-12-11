@@ -1,0 +1,43 @@
+name: Published install smoke
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: npm version or dist-tag to install
+        required: false
+        default: latest
+  schedule:
+    - cron: "43 9 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: published-install-smoke-${{ inputs.version || 'latest' }}-${{ matrix.os }}
+  cancel-in-progress: true
+
+jobs:
+  install:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install and start the published package
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version || 'latest' }}
+        run: |
+          tmp="$RUNNER_TEMP/fastcode-published-$$"
+          mkdir -p "$tmp"
+          npm install --prefix "$tmp" --ignore-scripts --no-audit --no-fund "@datename/fastcode-termux@$VERSION"
+          node "$tmp/node_modules/@datename/fastcode-termux/dist/cli.js" --version
+          FASTCODE_HOME="$tmp/home" node "$tmp/node_modules/@datename/fastcode-termux/dist/cli.js" -h > /dev/null

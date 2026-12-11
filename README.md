@@ -429,7 +429,7 @@ Full command and settings reference: [docs/CONFIGURATION.md](docs/CONFIGURATION.
 | Permission error / can't see phone files | run `termux-setup-storage`; make sure `~/storage/shared` exists |
 | Arch mismatch / native module error | use the **from-source** install (option 3) so deps rebuild locally |
 | Invalid API key | run `fastcode doctor`; check the env var name/value, or `/login` again |
-| How to update | `cd ~/fastcode && git pull && bash scripts/install.sh` (install.sh alone does not pull) |
+| How to update | `npm install -g @datename/fastcode-termux@latest`; or `cd ~/fastcode && git pull && bash scripts/install.sh` (install.sh alone does not pull) |
 | npm install gives old/broken behavior | the npm registry can lag the repo — prefer the clone or the portable bundle for now; `fastcode update` compares versions |
 | "requires a TTY" | run in a real terminal; pipes and some remote tools trigger this |
 | One Ctrl+C exits | fixed: it only warns, press twice to quit (make sure you're on a build with this fix) |
@@ -463,6 +463,19 @@ npm run build:bundle   # esbuild only (add --no-minify for a readable build)
 ```
 
 > `dist/cli.js` must be committed — it's what makes `git clone` run without `npm install`.
+
+### Test the release shape
+
+```bash
+cd package
+npm test
+npm run security
+npm run verify:artifacts
+node scripts/verify-artifacts.mjs --self-test
+npm run smoke:packed-install
+```
+
+`smoke:packed-install` packs the npm tarball, installs it into a temporary prefix, checks the contract modules, and runs the installed `--version` / `-h`.
 
 ### Release a new version
 

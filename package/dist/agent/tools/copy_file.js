@@ -4,6 +4,7 @@ import { dirname } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { atomicFile } from "../../lib/atomic-file.js";
 import { sandboxPath, sandboxWritePath } from "./paths.js";
+import { hashTap } from "./receipt.js";
 import { booleanOption, invalid, preparePath, prepareWritePath, requiredString } from "./validate.js";
 async function exists(path) {
     try {
@@ -54,14 +55,16 @@ export const copyFileTool = {
             };
         }
         await mkdir(dirname(to), { recursive: true });
+        const tap = hashTap();
         if (overwrite) {
             const staged = atomicFile.temp(to, { mode: info.mode & 0o777 });
             try {
-                await staged.fill(createReadStream(from));
+                await staged.fill(createReadStream(from).pipe(tap.stream));
                 const committed = await staged.commit();
                 return {
                     ok: true,
                     output: `copied ${from} to ${to}`,
+                    receipt: tap.receipt(to),
                     sideEffects: { touched: [to] },
                     ...(committed.atomic === false ? { atomic: false, hint: "atomic rename unavailable; fallback copy used" } : {}),
                 };
@@ -75,7 +78,7 @@ export const copyFileTool = {
             const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
             const handle = await open(to, flags, info.mode & 0o777);
             try {
-                await pipeline(createReadStream(from), handle.createWriteStream());
+                await pipeline(createReadStream(from).pipe(tap.stream), handle.createWriteStream());
             }
             catch (err) {
                 await handle.close().catch(() => undefined);
@@ -85,6 +88,7 @@ export const copyFileTool = {
         return {
             ok: true,
             output: `copied ${from} to ${to}`,
+            receipt: tap.receipt(to),
             sideEffects: existed ? { touched: [to] } : { created: [to] },
         };
     },

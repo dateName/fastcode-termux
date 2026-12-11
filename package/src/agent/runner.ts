@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import type { ChatChunk, ChatMessage, NativeToolCall, Provider, ReasoningEffort, ToolSchema } from "../types.js";
 import type { ActiveFile } from "../session/log.js";
-import type { SideEffects, ToolCheckResult, ToolResult } from "./tools/types.js";
+import type { SideEffects, ToolCheckResult, ToolReceipt, ToolResult } from "./tools/types.js";
 import { estMessagesTokens, estTokens, estimateCostUsd, getModelMeta } from "../lib/model-meta.js";
 import { parseJsonObjectWithRepair, type StructuredDiff } from "../lib/values.js";
 import { compactMessages, DEFAULT_COMPACTION_CONFIG, type CompactionConfig } from "./compaction.js";
@@ -90,7 +90,7 @@ export type AgentEvent =
     | { type: "assistant_raw"; text: string; toolCalls?: NativeToolCall[]; reasoning?: string }
     | { type: "assistant_text"; text: string }
     | { type: "tool_call"; id: string; call: ToolCall; native?: boolean }
-    | { type: "tool_result"; id: string; call: ToolCall; ok: boolean; output: string; sideEffects?: SideEffects; code?: string; hint?: string; truncated?: boolean; totalLines?: number; returnedLines?: number; totalBytes?: number; returnedBytes?: number; filesRead?: number; filesSkipped?: number; matches?: number; oldText?: string; newText?: string; changedStartLine?: number; oldLineCount?: number; newLineCount?: number; diffTruncated?: boolean; diffs?: Array<StructuredDiff & { path: string; unified?: string }>; atomic?: boolean; check?: ToolCheckResult; rawOutput?: string; droppedChars?: number }
+    | { type: "tool_result"; id: string; call: ToolCall; ok: boolean; output: string; sideEffects?: SideEffects; code?: string; retryable?: boolean; hint?: string; truncated?: boolean; totalLines?: number; returnedLines?: number; totalBytes?: number; returnedBytes?: number; filesRead?: number; filesSkipped?: number; matches?: number; oldText?: string; newText?: string; changedStartLine?: number; oldLineCount?: number; newLineCount?: number; diffTruncated?: boolean; diffs?: Array<StructuredDiff & { path: string; unified?: string }>; atomic?: boolean; check?: ToolCheckResult; receipt?: ToolReceipt; receipts?: ToolReceipt[]; elapsedMs?: number; rawOutput?: string; droppedChars?: number }
     | { type: "egress_denied"; outlet: string; target?: string; rule: string; mode: "audit" | "block"; wouldBlock: boolean; code: "EGRESS_DENY"; reason: string }
     | { type: "usage"; usage: NonNullable<ChatChunk["usage"]> }
     | { type: "loop_detected"; fingerprint: string; occurrences: number; warned: boolean }
@@ -619,6 +619,7 @@ function toolResultMeta(result: ToolResult) {
     return {
         sideEffects: result.sideEffects,
         ...(result.code ? { code: result.code } : {}),
+        ...(result.retryable !== undefined ? { retryable: result.retryable } : {}),
         ...(result.hint ? { hint: result.hint } : {}),
         ...(result.truncated !== undefined ? { truncated: result.truncated } : {}),
         ...(result.totalLines !== undefined ? { totalLines: result.totalLines } : {}),
@@ -635,9 +636,12 @@ function toolResultMeta(result: ToolResult) {
         ...(result.newLineCount !== undefined ? { newLineCount: result.newLineCount } : {}),
         ...(result.diffTruncated !== undefined ? { diffTruncated: result.diffTruncated } : {}),
         ...(result.diffs ? { diffs: result.diffs } : {}),
-        ...(result.atomic === false ? { atomic: false } : {}),
-        ...(result.check ? { check: result.check } : {}),
-    };
+    ...(result.atomic === false ? { atomic: false } : {}),
+    ...(result.check ? { check: result.check } : {}),
+    ...(result.receipt ? { receipt: result.receipt } : {}),
+    ...(result.receipts && result.receipts.length > 0 ? { receipts: result.receipts } : {}),
+    ...(result.elapsedMs !== undefined ? { elapsedMs: result.elapsedMs } : {}),
+  };
 }
 
 function trackSideEffects(activeFiles: Map<string, ActiveFile>, sideEffects: SideEffects | undefined): void {

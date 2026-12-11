@@ -1,10 +1,12 @@
+import { readFile } from "node:fs/promises";
 import { parsePatch } from "../../patch/parse.js";
 import { planPatch, reviewPatchPlan } from "../../patch/plan.js";
 import { applyPatchPlan } from "../../patch/apply.js";
 import { DEFAULT_ALLOW_OPTIONS, approvalRequestId, type ApprovalOption, type ApprovalRequest } from "../approval.js";
 import { approvalKey, isPreApproved, rememberApproval } from "../approval-store.js";
 import { buildStructuredDiff } from "../../lib/values.js";
-import type { Tool } from "./types.js";
+import type { Tool, ToolReceipt } from "./types.js";
+import { fileReceipt } from "./receipt.js";
 import { invalid, requiredString } from "./validate.js";
 
 /**
@@ -70,6 +72,18 @@ export const applyPatchTool: Tool = {
             }
         }
         const applied = await applyPatchPlan(planned.plan);
+        const receipts = applied.ok
+            ? (await Promise.all(applied.files
+                .filter((file) => file.kind !== "delete")
+                .map(async (file) => {
+                try {
+                    return fileReceipt(file.path, await readFile(file.path, "utf8"));
+                }
+                catch {
+                    return undefined;
+                }
+            }))).filter((receipt): receipt is ToolReceipt => Boolean(receipt))
+            : undefined;
         const warnings = applied.warnings.length > 0 ? "\n\nwarnings:\n" + applied.warnings.map((line) => "- " + line).join("\n") : "";
         const diffs = applied.ok
             ? applied.files.map((file) => {
@@ -85,6 +99,7 @@ export const applyPatchTool: Tool = {
             ok: applied.ok,
             output: applied.output + warnings,
             sideEffects: { touched: applied.touched, removed: applied.removed },
+            ...(receipts && receipts.length > 0 ? { receipts } : {}),
             ...(diffs ? { diffs } : {}),
             ...(applied.atomic === false ? { atomic: false, hint: "atomic rename unavailable; fallback copy used" } : {}),
         };

@@ -6,6 +6,7 @@ import { buildStructuredDiff, structuredDiffFields } from "../../lib/values.js";
 import { countChangedLines, unifiedDiff } from "../../lib/diff.js";
 import { approveLargeEdit } from "./edit-approval.js";
 import { assertNotSymlink, existingMode, sandboxWritePath } from "./paths.js";
+import { fileReceipt } from "./receipt.js";
 
 import type { Tool } from "./types.js";
 import { invalid, prepareWritePath, requiredString } from "./validate.js";
@@ -55,6 +56,7 @@ export const writeFileTool: Tool = {
         return {
             ok: true,
             output: `wrote ${file}`,
+            receipt: fileReceipt(file, content),
             sideEffects: existed ? { touched: [file] } : { created: [file] },
             ...(written.atomic === false ? { atomic: false, hint: "atomic rename unavailable; fallback copy used" } : {}),
             ...structuredDiffFields(diff),

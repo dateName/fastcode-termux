@@ -9,6 +9,7 @@ export interface ShellExecResult {
     ok: boolean;
     status: ShellJobStatus;
     output: string;
+    droppedChars?: number;
     exitCode?: number | null;
     sessionId?: string;
     nextPollMs?: number;
@@ -58,6 +59,7 @@ class ShellJob {
     readonly startedAt = Date.now();
     output = "";
     delivered = 0;
+    dropped = 0;
     status: ShellJobStatus = "running";
     exitCode: number | null | undefined;
     nextPollMs = 1000;
@@ -89,6 +91,7 @@ class ShellJob {
         if (this.output.length > OUTPUT_LIMIT) {
             const over = this.output.length - OUTPUT_LIMIT;
             this.output = this.output.slice(over);
+            this.dropped += over;
             this.delivered = Math.max(0, this.delivered - over);
         }
         this.notify();
@@ -375,6 +378,7 @@ export async function executeShellCommand(command: string, cwd: string, options:
             ok: true,
             status: "running",
             output: job.takeOutput(),
+            droppedChars: job.dropped,
             sessionId: job.id,
             nextPollMs: job.nextPollMs,
         };
@@ -401,6 +405,7 @@ async function pollOnce(job: ShellJob, waitMs: number): Promise<ShellExecResult>
         ok: job.status === "done" || job.status === "running",
         status: job.status,
         output,
+        droppedChars: job.dropped,
         exitCode: job.exitCode,
         sessionId: job.id,
         nextPollMs: job.nextPollMs,
@@ -645,9 +650,10 @@ function syncResult(job: ShellJob): ShellExecResult {
     return {
         ok: job.status === "done",
         status: job.status,
-        output: job.takeOutput(),
-        exitCode: job.exitCode,
-        sessionId: job.id,
+    output: job.takeOutput(),
+    droppedChars: job.dropped,
+    exitCode: job.exitCode,
+    sessionId: job.id,
         nextPollMs: job.nextPollMs,
     };
 }

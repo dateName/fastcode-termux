@@ -1,12 +1,12 @@
 # 错误语义与退出码
 
-> 状态：0.1.9-beta.3（2026-12-06，GitHub prerelease）。本文是失败路径的权威说明；工具/守卫/审批细节仍以 `ARCHITECTURE.md`、`CONFIGURATION.md` 为准。
+> 状态：工作树 0.1.9-beta.4（GitHub prerelease 仍为 2026-12-06 的 beta.3；工具层 2026-12-11）。本文是失败路径的权威说明；工具/守卫/审批细节仍以 `ARCHITECTURE.md`、`CONFIGURATION.md` 为准。
 
 ## 1. 原则
 
-1. **业务结果看 `done.stopReason`**；退出码只承担「进程级异常通道」。
-2. **不把所有 `aborted` 统一成 130**。`aborted` 有三个来源（`/cancel`、headless 的 SIGINT、TUI 的 Ctrl+C），只有明确的 SIGINT 语义才适合 130；当前 headless 未记录中断来源，因此统一为 1。
-3. **`max_turns` 视为非失败**（退出码 0）；需要严格区分时由调用方读 `done.stopReason`。
+1. **业务结果看 `done.stop_reason`**；退出码只承担「进程级异常通道」。0=complete，1=CLI/用户错误，2=运行期非 complete，3=内部/未知。
+2. **不把所有 `aborted` 统一成 130**。headless 走 `done(stop_reason=aborted)` 时为 2；若 lifecycle 先以 143 退出，143 属于信号码，不伪造为 2。
+3. **`max_turns` 是运行期非成功终态**（退出码 2）；调用方仍应读 `done.stop_reason`，不能以“无 error 帧”判断成功。
 4. **工具失败不改变退出码**。`tool_result.ok=false`（含审批拒绝、egress、沙箱、文件系统错误）是对话内可恢复结果，由模型决定下一步。
 5. **fallback 写成功仍是成功，但不是原子成功**。`tool_result.ok=true` 且 `atomic:false` 表示 rename 不可用、走了 best-effort copy；退出码不变，TUI/headless 必须显示提示。
 
@@ -15,16 +15,16 @@
 | stopReason | error.kind | 退出码 | 说明 |
 |---|---|---|---|
 | `complete` | — | 0 | 正常结束 |
-| `max_turns` | — | 0 | 轮次上限；续跑提示在 finalText |
-| `token_budget` | `token_budget` | 1 | 预算耗尽 |
-| `cost_budget` | `cost_budget` | 1 | 成本预算耗尽 |
-| `loop_detected` | `loop_detected` | 1 | 重复调用终止 |
-| `aborted` | `aborted` | 1 | 用户取消/信号；不统一 130 |
-| `stream_error` | `stream_error` | 1 | 不可恢复的流/网络/配额错误 |
-| `incomplete` | `incomplete` | 1 | 流提前结束；保留部分文本。HTTP SSE 缺 `[DONE]`/`finish_reason`（Anthropic 缺 `message_stop`）时按 `incomplete` 处理（B2-04 已修） |
-| `protocol_error` | `protocol_error` | 1 | 持续坏标记/坏参数，未能产出有效调用 |
+| `max_turns` | — | 2 | 轮次上限；终态不产生 error 帧 |
+| `token_budget` | `token_budget` | 2 | 预算耗尽 |
+| `cost_budget` | `cost_budget` | 2 | 成本预算耗尽 |
+| `loop_detected` | `loop_detected` | 2 | 重复调用终止 |
+| `aborted` | `aborted` | 2 | 用户取消/信号；不统一 130 |
+| `stream_error` | `stream_error` | 2 | 不可恢复的流/网络/配额错误 |
+| `incomplete` | `incomplete` | 2 | 流提前结束；保留部分文本；缺 [DONE]/finish_reason 时按 incomplete（B2-04 已修） |
+| `protocol_error` | `protocol_error` | 2 | 持续坏标记/坏参数，未能产出有效调用 |
 
-`--ui plain` 与 `--ui json` 共用该映射；`plain` 的错误写 stderr，`json` 发 `error` 事件并以 `done.stopReason` 收尾。
+`--ui plain` 与 `--ui json` 共用该映射；`plain` 的错误写 stderr，`json` 发 `error` 事件并以 `done.stop_reason` 收尾。
 `cost_budget` 依赖 `model-meta` 的 `pricing`（内置已知模型或用户覆盖）；未知模型不会累计 `costUsd`。
 
 ### 2.1 native 参数与协议计数（2026-11-21 工作树）
@@ -34,7 +34,14 @@
 - **计数**：`consecutiveProtocolErrors` 在合法调用/正常完成轮清零；`max_turns` 仅当**最后一轮仍失败**时才改判 `protocol_error`。
 - **错误归因**：`error` 事件可带 `detail`（最后一次具体协议/参数错误）；`protocol_error` 的 `finalText` 不再重复错误文案，避免 TUI/headless 双份。
 - **未执行标记**：0 调用但围栏外正文含工具标记时，在可见文本追加“未执行”提示；围栏内示例不提示。该提示不写 notice/facts。
-- `stopReason` 与退出码不变：`protocol_error` 仍为 1。
+- `protocol_error` 退出码按 C2 为 2；与 D-27 旧口径不同。
+
+### 2.2 工具参数与错误码（2026-12-11 工作树）
+
+- registry 在 `prepare()` 前按 `tool-schemas.ts` 校验：未知键、缺失 required、标量/数组类型、min/max 不通过，或工具缺少 schema → `tool_result{ok:false, code:"INVALID_ARGS"}`，工具不执行。
+- 错误码元数据单一源：`agent/tools/error-codes.ts`；errno 映射为 `ENOENT/EACCES/EEXIST/ENOTDIR/EISDIR/EXDEV` + `IO_FAILED(EIO)`、`STORAGE_FULL(ENOSPC/EDQUOT)`、`BUSY(EBUSY)`、`TIMEOUT(ETIMEDOUT)`、`UNAVAILABLE(EAGAIN/EMFILE/ENFILE/ENOMEM)`。
+- registry 统一经 `normalizeToolResult` 收口：失败结果缺 code 时补 `UNKNOWN`，`retryable` 由码表派生（`BUSY/TIMEOUT/UNAVAILABLE=true`，其余当前为 false）；工具失败仍不改变进程退出码。
+- 成功/失败的工具执行结果可带 `elapsedMs`；`write_file`/`append_file`/`replace_in_file`/`copy_file` 返回 `receipt{path,bytes,hash8}`，`apply_patch` 返回 `receipts[]`；shell 保留窗口截断返回 `droppedChars` 并写标记；`rawRef` 模型侧路径尚未实现。
 
 ## 3. headless 信号
 

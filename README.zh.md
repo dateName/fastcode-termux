@@ -424,7 +424,7 @@ fastcode doctor
 | 权限错误 / 读不到手机文件 | 先跑 `termux-setup-storage`；确认 `~/storage/shared` 已生成 |
 | 架构不兼容 / 原生模块报错 | 改用**方式三：从源码**（`npm install`），让依赖在本机重新拉取 |
 | API Key 无效 | 用 `fastcode doctor` 看缺哪个；检查环境变量名与值，或 `/login` 重新登录 |
-| 如何更新 | `cd ~/fastcode && git pull && bash scripts/install.sh`（单跑 install.sh 不会拉取） |
+| 如何更新 | `npm install -g @datename/fastcode-termux@latest`；或 `cd ~/fastcode && git pull && bash scripts/install.sh`（单跑 install.sh 不会拉取） |
 | npm 安装后行为旧 / 报错 | npm registry 可能落后于仓库 —— 暂时优先用克隆或便携版；`fastcode update` 会比较版本 |
 | 提示 requires a TTY | 要在**真实终端**运行；管道或某些远程工具会触发，Termux 正常 |
 | 单按 Ctrl+C 就退出 | 已修复：单按只提示，再按一次才退（确认构建包含该修复） |
@@ -458,6 +458,19 @@ npm run build:bundle   # 只跑 esbuild（可加 --no-minify 出不压缩版本�
 ```
 
 > `dist/cli.js` 必须提交到 Git —— 这是「clone 即可用」的关键。
+
+### 测试发布形态
+
+```bash
+cd package
+npm test
+npm run security
+npm run verify:artifacts
+node scripts/verify-artifacts.mjs --self-test
+npm run smoke:packed-install
+```
+
+`smoke:packed-install` 会打 npm tarball、临时安装、检查契约模块，并运行安装后的 `--version` / `-h`。
 
 ### 发布新版本
 

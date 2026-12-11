@@ -1,6 +1,6 @@
 # FastCode 架构说明
 
-> 版本：见 `package/package.json`（0.1.9-beta.3；提交 `a4e45c6`、tag `v0.1.9-beta.3`、GitHub prerelease 已发布；npm 未发布）
+> 版本：见 `package/package.json`（工作树 0.1.9-beta.4；GitHub prerelease/tag/资产仍为 `v0.1.9-beta.3`；npm 未发布）
 > 适用：`package/src` 当前源码树与 `dist/cli.js` 构建产物
 > 维护：改模块、命令、环境变量或安全语义时同步本文件
 
@@ -40,7 +40,7 @@
 - `src/lib/lifecycle.ts`：安装 SIGTERM/SIGHUP/uncaughtException/unhandledRejection 兜底，调用 `shutdownShells()`；headless 同时响应 SIGTERM/SIGHUP 中止当前 run。
 - `src/cli-main.ts`：meow 参数解析；provider/model/config/sessions/resume/trust/skills/doctor/update、`--ui`。
 - `src/commands/*`：斜杠命令纯函数；`/provider`、`/model`、`/login` 无参数统一进入 app 的模型配置向导。CLI 子命令与全部 TUI 斜杠命令速查见 `CONFIGURATION.md` §8。
-- `src/headless.ts`：无 Ink 运行器；stdout 只输出 NDJSON 协议/回答，诊断写 stderr。`src/agent/event-stream.ts` 统一信封：每个事件带 `v:1`、`seq`、`ts`、`session_id`、`turn`；`assistant_raw.reasoning` 单独输出 `reasoning` 帧；`tool_call` 与 `tool_result`（含 `output`、`side_effects`、`code`、`truncated`、行/字节统计）按发生顺序输出。
+- `src/headless.ts`：无 Ink 运行器；stdout 只输出 NDJSON 协议/回答，诊断写 stderr。`src/agent/event-stream.ts` 统一信封：每个事件带 `v:1`、`seq`、`ts`、`session_id`、`turn`；`assistant_raw.reasoning` 单独输出 `reasoning` 帧；`tool_call` 与 `tool_result`（含 `output`、`side_effects`、`code`、`retryable`、`receipt`/`receipts`、`elapsedMs`、`truncated`、行/字节统计）按发生顺序输出。
 
 ## 3. TUI 与交互
 
@@ -71,7 +71,7 @@
   - Hard Block 直接 deny；
   - resolver 返回 allow/deny/feedback；无 resolver 或异常 fail-closed；
   - once/session/always 授权经 `approval-store`；always 写入 trust 并绑定 catalogHash。
-- `agent/tools/types.ts` / registry：`ToolResult` 带 `code/hint/truncated/totalLines/returnedLines/totalBytes/returnedBytes/filesRead/filesSkipped/matches/oldText/newText/changedStartLine/oldLineCount/newLineCount/diffTruncated/check/egress/sideEffects`；错误码 `ENOENT/EEXIST/EISDIR/INVALID_ARGS/SANDBOX_DENY/APPROVAL_DENY/EGRESS_DENY` 等由 registry 统一映射。
+- `agent/tools/types.ts` / registry：`ToolResult` 带 `code/retryable/hint/truncated/totalLines/returnedLines/totalBytes/returnedBytes/filesRead/filesSkipped/matches/oldText/newText/changedStartLine/oldLineCount/newLineCount/diffTruncated/check/egress/sideEffects/receipt/receipts/elapsedMs`；registry 入口先跑 `validateToolArgs`，错误码/errno/retryable 由 `agent/tools/error-codes.ts` 单一源映射，出口经 `normalizeToolResult` 收口。错误码含 `ENOENT/EEXIST/EISDIR/INVALID_ARGS/SANDBOX_DENY/APPROVAL_DENY/EGRESS_DENY/IO_FAILED/STORAGE_FULL/BUSY/TIMEOUT/UNAVAILABLE`。完整字段与 receipt hash8 契约见 `TOOL_CONTRACT.md`。
 - 后置检查：`registry` 在工具成功且有文件 sideEffects 时运行 `config.checkCommand`（`agent/check-loop.ts`）；只把改动文件经 `FASTCODE_CHECK_FILES` 传入，结果附在 `tool_result.check`，失败/超时**不改变工具 ok**。
 - 工具契约：`read_file` offset/limit（1-based）、`read_many` 总字节预算（`maxBytes` 钳制、逐文件错误隔离）、`grep` case/glob（长度/`**` 上限）/context/maxResults、`replace_in_file` expectedMatches、`copy_file` 默认拒绝已存在目标、`delete_file` 目录需 recursive、`move_path` EXDEV 回退；sideEffects 与实际 fs 状态一致。
 - `agent/tools/*`：15 个单文件工具；文件工具走沙箱路径；patch 三阶段 parse/plan/apply。`read_file` 的行区间分支先按字节预算裁剪再入结果；`grep` 超长命中行裁剪到 500 字符。
@@ -79,7 +79,7 @@
 - `runner` 写入 `role:"tool"` 前统一按 `toolMessageLimit()`（默认 1MB）兜底；每轮请求前调用 `pairToolMessages()` 修复悬空 `tool_calls`，abort/loop-detected 提前 break 时对未执行调用补 `role:"tool"` 占位。
 - `agent/protocol.ts`：支持 `<fastcode_tool>`、DSML、Hermes/Qwen `<tool_call>`、Mistral `[TOOL_CALLS]`（pre-v11 数组 / v11+ `func[CALL_ID]{...}`）、Kimi K2 section、Llama `<|python_tag|>` 与裸 JSON；解析器返回 `{calls, consumedEnd, errors, detectedDialects}`；残留标签抢救与重复解析防护。`detectedDialects` 非空但 0 调用时返回 `errors`，runner 注入 `protocol_error`，不再静默记 `complete`；参数归一（Hermes 对象 arguments、Mistral 的 `{` 起点、Kimi ID 头取函数名、Llama `parameters`→`arguments`）在解析器内完成。
 - `agent/shell-ast.ts`：纯 JS `bash-parser` 第二意见，只升级 hard；只解析 `-c`、`find -exec`、`eval/source/.`、同段一次赋值；解析失败保持形状结果。
-- `agent/runner.ts` 事件：`tool_call`、`tool_result`（output/sideEffects/code/truncated/行字节）、`usage`、`notice`、`egress_denied`、`error`、`done`；`assistant_raw` 可携带 `reasoning`（thinking 与可见回答分离，写入会话事实）。持续协议失败使用 `stopReason:"protocol_error"` 并发 `error.kind="protocol_error"`；`incomplete`/`stream_error`/`protocol_error` 在 headless 均以非零退出码结束。重试通过 `notice` 暴露；纯文本收尾走 `done.finalText`（headless 消费契约，见 G2 未决项）。
+- `agent/runner.ts` 事件：`tool_call`、`tool_result`（output/sideEffects/code/retryable/receipt(s)/elapsedMs/truncated/行字节）、`usage`、`notice`、`egress_denied`、`error`、`done`；`assistant_raw` 可携带 `reasoning`（thinking 与可见回答分离，写入会话事实）。持续协议失败使用 `stopReason:"protocol_error"` 并发 `error.kind="protocol_error"`；`incomplete`/`stream_error`/`protocol_error` 在 headless 均以非零退出码结束。重试通过 `notice` 暴露；纯文本收尾走 `done.finalText`（headless 消费契约，见 G2 未决项）。
 - native/工具参数：`lib/values.ts` 的 `parseJsonObjectWithRepair` 在 `JSON.parse` 前做一次保守修复（尾逗号/未闭合字符串/缺括号/单元素数组/已知数值布尔字符串）；仍失败时 runner 注入 `INVALID_ARGS` `tool_result` 且**不执行工具**；连续协议错误在合法轮清零，错误事件带 `detail`；0 调用但围栏外正文有标记时在可见文本追加“未执行”提示。
 - `agent/event-stream.ts`：`EventStream` 统一信封（`v/seq/ts/session_id/turn`）与 `serializeAgentEvent`；headless JSON 只消费该序列化器；reasoning 单独成帧；gate 协议统一 `v` 字段（仍兼容入站旧 `version`）。
 - `agent/stream-events.ts`：`StreamEvent` 闭集（text/thinking/tool-call/usage/turn-end）与唯一 `StreamAssembler`；`runStream` 只负责 idle/retry/abort，语义折叠全部委托给装配器。`assertNever` 保证新增事件变体时所有消费者编译期失败。

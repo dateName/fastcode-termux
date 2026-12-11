@@ -5,6 +5,7 @@ import { buildStructuredDiff, structuredDiffFields } from "../../lib/values.js";
 import { countChangedLines, unifiedDiff } from "../../lib/diff.js";
 import { approveLargeEdit } from "./edit-approval.js";
 import { assertNotSymlink, sandboxWritePath } from "./paths.js";
+import { fileReceipt } from "./receipt.js";
 import { invalid, prepareWritePath, requiredString } from "./validate.js";
 const APPEND_FLAGS = constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | (constants.O_NOFOLLOW ?? 0);
 export const appendFileTool = {
@@ -55,9 +56,11 @@ export const appendFileTool = {
         finally {
             await handle.close();
         }
+        const finalText = await readFile(file, "utf8").catch(() => beforeText + content);
         return {
             ok: true,
             output: `appended ${file}`,
+            receipt: fileReceipt(file, finalText),
             sideEffects: existed ? { touched: [file] } : { created: [file] },
             ...structuredDiffFields(diff),
             diffs: [{ path: file, unified, ...diff }],

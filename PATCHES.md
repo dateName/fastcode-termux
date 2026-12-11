@@ -1,4 +1,4 @@
-# FastCode 0.1.3 → 0.1.9-beta.3 修复清单（GitHub prerelease；npm 未发布）
+# FastCode 0.1.3 → 0.1.9-beta.4 修复清单（工作树；GitHub prerelease 仍为 beta.3；npm 未发布）
 
 > 本版 = 0.1.8 + P4–P9 harness + B29–B45 + N1 加固 + I18N help；`a4e45c6` + tag `v0.1.9-beta.3`；GitHub prerelease **v0.1.9-beta.3** 已发布；npm `latest` 仍为 0.1.8，`beta` 为 Release workflow 误发的 0.1.9-beta.1（token 401，待回退）；beta.2 未发布到 npm。
 >
@@ -75,6 +75,20 @@
 | 34 | package/src/providers/openaiCompatible.ts | `/models` 实时列表与内置清单合并时，会把「内置里有、服务商已下架」的模型继续显示，模型选择器长期保留旧模型（如 `deepseek-chat`） | 实时列表视为权威：只显示服务商当前返回的模型（用内置标签/价格补全已知项）；离线或请求失败时才回退内置清单 |
 | 35 | package/src/providers/deepseek.ts、package/src/providers/anthropic.ts | 服务商内置/默认模型陈旧（DeepSeek 官方实时只剩 `deepseek-flash`、`deepseek-v4-pro`；Anthropic 从不联网取列表） | DeepSeek 内置与默认更新为 `deepseek-v4-pro`/`deepseek-flash`；Anthropic 的 listModels 改为先查 `/v1/models` 实时列表、失败再回退内置 |
 | 36 | package/src/agent/protocol.ts、scripts/smoke-test.mjs | 本地代理只认 `<fastcode_tool>`；DeepSeek 等模型会改用原生 DSML 标记（`<｜DSML｜invoke …>`），导致工具调用被当成普通文本显示、根本不执行 | parseToolCalls/stripToolCalls 增加 DSML 方言：先把 fullwidth/ASCII 竖线标记归一化为普通标签，再解析 calls→invoke→parameter；兼容 `<calls>`/`<tool_calls>`/`<function_calls>`、含不含外层块；smoke 增加 3 项回归 |
+
+## 48 工具入口（2026-12-11，工作树，未发布）
+| 主题 | 落点 | 变化 |
+|---|---|---|
+| 入参收口 | `agent/tool-contract.ts`、`agent/registry.ts` | 按 `tool-schemas.ts` 拒绝未知键/缺失 required/类型/min-max；缺少 schema 也拒绝；失败 INVALID_ARGS，工具不执行 |
+| 错误码 | `agent/tools/error-codes.ts` | 错误码/errno/retryable 单一源；新增 IO_FAILED/STORAGE_FULL/BUSY/TIMEOUT/UNAVAILABLE |
+| 出口收口 | `agent/registry.ts`、`agent/runner.ts`、`agent/event-stream.ts` | `normalizeToolResult` 补 code/retryable；tool_result 转发 retryable |
+| 写后证据 | `agent/tools/receipt.ts`、write/append/replace/copy/apply_patch | `receipt{path,bytes,hash8}` / `receipts[]`；ToolResult 增加 elapsedMs |
+| 工具文档 | `commands/tools.ts` | `/tools` 由 schema 生成；shell 256KB 保留窗口截断写 `droppedChars` 标记 |
+| 帮助 | `i18n/cli-help.ts` | `-h` 中英文增加全局更新/卸载命令与删除 `~/.fastcode` 数据说明 |
+| CI | `.github/workflows/verify.yml`、`published-install-smoke.yml`、`scripts/smoke-packed-install.mjs` | Ubuntu+Windows matrix；artifact negative self-test；packed install smoke；published 包定时/手动安装 smoke |
+| 回归 | `scripts/smoke-test.mjs`、`scripts/cli-tests.test.mjs`、`package/scripts/verify-artifacts.mjs` | 参数校验/errno 矩阵/receipt 黄金向量/append+replace+apply receipt/`/tools`/normalize/shell 截断/help/artifact 5 files / 9 CLI markers / 4 self-tests；`toolCatalogHash=24ab5ac5` 未变 |
+
+验证（2026-12-11）：CLI 36/36、smoke 568/568、hook 13/13、security 25/25、bundle 2,276,925、`verify:artifacts` PASS；未 commit。
 
 ## 0.1.6-beta harness 改造（2026-10-23）
 

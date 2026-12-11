@@ -3,6 +3,7 @@ export interface ShellExecResult {
     ok: boolean;
     status: ShellJobStatus;
     output: string;
+    droppedChars?: number;
     exitCode?: number | null;
     sessionId?: string;
     nextPollMs?: number;

@@ -33,6 +33,10 @@ const REQUIRED_LITERALS = [
     "FASTCODE_STDIO_COMMAND",
     "fastcode_tool",
     "Tool-call protocol failed",
+    "unknown argument",
+    "STORAGE_FULL",
+    "hash8",
+    "elapsedMs",
 ];
 
 function fail(message) {

@@ -82,6 +82,14 @@ function metadataEntry(entry: Record<string, any>): Record<string, any> {
     return out;
 }
 
+export function exitCodeForStopReason(reason: string): number {
+    if (reason === "complete")
+        return 0;
+    if (reason === "max_turns" || reason === "token_budget" || reason === "cost_budget" || reason === "loop_detected" || reason === "aborted" || reason === "incomplete" || reason === "stream_error" || reason === "protocol_error")
+        return 2;
+    return 3;
+}
+
 function optionalBudget(name: string): number | undefined {
     const value = Number(process.env[name]);
     return Number.isFinite(value) && value > 0 ? value : undefined;
@@ -203,7 +211,8 @@ export async function runHeadless(options: HeadlessOptions): Promise<void> {
         process.stderr.write("[fastcode] LONG-RUN: no token/cost budget is set; the run is uncapped until stopped.\n");
     let headlessCompaction = undefined;
     const abort = new AbortController();
-    let failed = false;
+    let exitCode = 0;
+    let sawDone = false;
     let toolCallCount = 0;
     let httpRequestCount = 0;
     const headlessSummaries = new Set<string>();
@@ -283,18 +292,17 @@ export async function runHeadless(options: HeadlessOptions): Promise<void> {
                 }
                 if (event.type === "tool_call")
                     toolCallCount += 1;
-                if (event.type === "error")
-                    failed = true;
-                if (event.type === "done")
+                if (event.type === "done") {
+                    sawDone = true;
                     lastStopReason = event.stopReason;
-                if (event.type === "done" &&
-                    (event.stopReason === "stream_error" || event.stopReason === "incomplete" || event.stopReason === "protocol_error" || event.stopReason === "loop_detected"))
-                    failed = true;
+                    exitCode = exitCodeForStopReason(event.stopReason);
+                }
                 const frame = serializeAgentEvent(event);
                 if (frame) {
                     if (event.type === "checkpoint")
                         frame.last_fact_seq = headlessCheckpointSeq;
-                    stream!.emit(redactDeep(frame), event.type === "checkpoint" ? event.turn : undefined);
+                    const frameTurn = event.type === "checkpoint" ? event.turn : event.type === "done" ? Math.max(1, lastTurn) : undefined;
+                    stream!.emit(redactDeep(frame), frameTurn);
                 }
             }
             else if (event.type === "assistant_text") {
@@ -304,22 +312,23 @@ export async function runHeadless(options: HeadlessOptions): Promise<void> {
                 process.stderr.write(`[fastcode] ${redactSensitive(event.text).text}\n`);
             }
             else if (event.type === "error") {
-                // Plain mode must not fail silently: errors go to stderr and
-                // the process exits non-zero so scripts can detect the failure.
-                failed = true;
                 process.stderr.write(`[fastcode] error (${event.kind}): ${redactSensitive(event.message).text}${event.detail ? `\n${redactSensitive(event.detail).text}` : ""}\n`);
             }
-            else if (event.type === "done" && event.finalText) {
-                if (event.stopReason === "stream_error" || event.stopReason === "incomplete" || event.stopReason === "protocol_error" || event.stopReason === "loop_detected")
-                    failed = true;
-                process.stdout.write(redactSensitive(event.finalText).text + "\n");
+            else if (event.type === "done") {
+                sawDone = true;
+                lastStopReason = event.stopReason;
+                exitCode = exitCodeForStopReason(event.stopReason);
+                if (event.finalText)
+                    process.stdout.write(redactSensitive(event.finalText).text + "\n");
             }
             const hookEvent = hookEventFor(event);
             if (hookEvent)
                 await dispatchHook(hookEvent, { taskId: headlessSession?.id, cwd: process.cwd(), providerId: config.providerId, model: config.model });
         }
-        if (options.ui === "json")
-            stream!.emit({ event: "summary", tool_call_count: toolCallCount, http_request_count: httpRequestCount, last_turn: lastTurn + 1, ...(lastStopReason ? { stop_reason: lastStopReason } : {}) }, lastTurn + 1);
+        if (options.ui === "json" && sawDone) {
+            const endTurn = Math.max(1, lastTurn);
+            stream!.emit({ event: "summary", tool_call_count: toolCallCount, http_request_count: httpRequestCount, last_turn: endTurn, stop_reason: lastStopReason || "complete" }, endTurn);
+        }
     }
     finally {
         await stopHookHost();
@@ -337,6 +346,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<void> {
         // must release them just like the TUI and signal paths do.
         cleanupProcesses();
     }
-    if (failed)
-        process.exitCode = 1;
+    if (!sawDone && exitCode === 0)
+        exitCode = 3;
+    process.exitCode = exitCode;
 }

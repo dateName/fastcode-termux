@@ -2,12 +2,28 @@
 
 本文件记录每个版本的用户可见变化。逐项的技术修复明细见 [PATCHES.md](PATCHES.md)。
 
+## 0.1.9-beta.4（工作树，未发布）
+
+> 状态：`package.json` 已 bump 到 `0.1.9-beta.4`；GitHub prerelease、tag 和 `release/` 资产仍为 `v0.1.9-beta.3`；npm 未发布。包含 D3/48 工具入口、T01–T08 测试扩展、CI polish 与 packed-install。
+> 验证（Windows）：CLI 36/36、smoke 568/568、hook 13/13、security 25/25、bundle 2,276,925；POSIX/Termux 未实跑。
+
+- **D3/C2**：canonical `type`/`event`、done snake_case、summary 同 turn、运行期非 complete exit 2、`max_turns=2`
+- **48 工具入口**：参数 fail-closed、错误码/errno/retryable 单源、`elapsedMs`、receipt/receipts、`/tools` schema 生成、失败 normalize、shell 截断标记
+- **测试扩展**：T01 hash8 黄金向量、T02 文件 receipt、T03 errno 矩阵、T04 protocol_error E2E、T08 artifact self-test
+- **CI**：Ubuntu/Windows matrix、packed-install、published-install-smoke
+- **帮助**：`fastcode -h` 增加全局更新/卸载与删除 `~/.fastcode` 数据说明
+
 ## 0.1.9-beta.3（2026-12-06，GitHub prerelease 已发布；npm 未发布）
-> 状态：`a4e45c6` 已提交/推送，tag `v0.1.9-beta.3`，GitHub prerelease 已发布（4 个附件）；npm 未发布。Windows CLI tests **26/26**、smoke **547/547**、hook **13/13**、security **24/24**；bundle 2,271,794 bytes。
+> 状态：`a4e45c6` 已提交/推送，tag `v0.1.9-beta.3`，GitHub prerelease 已发布（4 个附件）；npm 未发布。工作树后续 48 工具入口校验尚未提交/重发。Windows CLI tests **36/36**、smoke **568/568**、hook **13/13**、security **25/25**；bundle 2,276,925 bytes。
 - **CLI X5（breaking）**：初始 prompt 改用 `-p/--prompt` 或 `fastcode -- <prompt>`；裸未知首词不再 fallthrough，直接 `exit 1` 并提示用法，避免拼错命令白烧模型请求
 - CLI X1/X1a/X1b/X2/X3/X4/X6/X7：未知 flag 前置失败、doctor 备份提示、resume picker 物理行、update 3s、SemVer、损坏会话 `corrupt`、compact `·`
 - **N1-05（C）**：headless session log 默认 `metadata`（只写事实/计数，不写输出正文）；`redacted`/`full` 显式可选，`1` 兼容映射 `redacted`，`off`/`0` 关闭
 - **I18N help**：`-h`/`--help`/`help` 按 `FASTCODE_LANG=zh` 输出完整中文；`/help` 的斜杠命令描述补中文，未覆盖项回退英文
+- **D3-F/X1/X2（breaking）**：canonical `type`/`event`、done snake_case、summary 同 turn；运行期非 complete exit `2`，`max_turns=2`，内部未知 `3`
+- **48 工具入口（worktree，未发布）**：`validateToolArgs` 在 registry 入口拦截未知/缺失/错型参数；缺少 schema 也 fail-closed；错误码/errno/retryable 收为单一源；ToolResult 增加 `elapsedMs`；write/append/replace/copy 返回 `receipt{path,bytes,hash8}`，apply_patch 返回 `receipts[]`；headless/帧转发 receipt/elapsed；失败结果归一化 `code/retryable`；shell 保留窗口截断标记；`/tools` 改由 schema 生成；receipt hash8 黄金向量、append/replace/apply receipt、errno 矩阵与 artifact 标记回归；`toolCatalogHash=24ab5ac5` 保持不变
+- **`fastcode -h`**：新增全局安装更新/卸载命令与删除 `~/.fastcode` 数据的说明（中英文）
+- **CI（worktree）**：verify workflow 增加 Ubuntu/Windows matrix、artifact self-test、packed-install smoke；新增 published-install-smoke（定时/手动）
+- **测试扩展（worktree）**：T01 hash8 契约/黄金向量、T02 三工具 receipt、T03 errno 矩阵、T04 protocol_error E2E、T08 artifact 5 产物/负向 self-test；跟踪见 `config/kai/gd/61`
 - **Y1/Y2/Y6/Y7/Y8 + stdio/Y3 aliases**：规则 v2（短 `sk-`/Cookie/Authorization）、plain final/notice/error 脱敏、`--` 后 flag 当 prompt、未知 flag exit 1、N6/X2 编号文案对齐；Y3 summary turn 单调性修正、done snake_case 别名、帧 `type` 兼容别名（canonical 字段/C2 终态契约仍待定）；stdio stderr 走 `redactSensitive`
 - **N1 hardening**：headless stdout、TUI 工具结果/streaming/diff、模型 history（含 tool call args）、hooks dispatch 使用 `redactSensitive`/`redactDeep`；规则升级 v2（短 `sk-`/Cookie/Authorization）；unknown/历史/真实 PTY 仍开放
 - `/threads`：非整数/溢出显式标记 `clamped from <value>`

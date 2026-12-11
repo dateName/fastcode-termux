@@ -11,7 +11,9 @@ import { approvalKey, isPreApproved, rememberApproval } from "./approval-store.j
 import { evaluateShellCommand } from "./guards.js";
 import { runCheckCommand } from "./check-loop.js";
 import { TOOLS } from "./tools/index.js";
-import type { RevalidateKey, SideEffects, StateScope, Tool, ToolCall, ToolCtx, ToolErrorCode, ToolResult } from "./tools/types.js";
+import type { RevalidateKey, SideEffects, StateScope, Tool, ToolCall, ToolCtx, ToolResult } from "./tools/types.js";
+import { normalizeToolResult, toolErrorCodeFrom } from "./tools/error-codes.js";
+import { validateToolArgs } from "./tool-contract.js";
 import { loadConfig } from "../config/store.js";
 import {
     egressAudit,
@@ -30,25 +32,6 @@ const POST_WRITE_TOOLS = new Set([
     "apply_patch",
     "copy_file",
 ]);
-const TOOL_ERROR_CODES = new Set<ToolErrorCode>([
-    "ENOENT", "EACCES", "EEXIST", "ENOTDIR", "EISDIR", "EXDEV", "INVALID_ARGS",
-    "SANDBOX_DENY", "APPROVAL_DENY", "EGRESS_DENY", "NOT_FOUND", "ABORTED", "UNKNOWN",
-]);
-
-function errorCode(error: any): ToolErrorCode {
-    const code = String(error?.code ?? "");
-    if (TOOL_ERROR_CODES.has(code as ToolErrorCode))
-        return code as ToolErrorCode;
-    const message = String(error?.message ?? error ?? "");
-    if (/outside sandbox/i.test(message))
-        return "SANDBOX_DENY";
-    if (/not trusted/i.test(message))
-        return "APPROVAL_DENY";
-    if (/aborted/i.test(message))
-        return "ABORTED";
-    return "UNKNOWN";
-}
-
 function unique(values: string[] | undefined): string[] {
     return Array.from(new Set((values ?? []).filter(Boolean)));
 }
@@ -147,9 +130,15 @@ export class ToolRegistry {
         return { kind: "allow", scope: "once" };
     }
     async execute(call: ToolCall, ctx: ToolCtx): Promise<ToolResult> {
+        return normalizeToolResult(await this.executeRaw(call, ctx));
+    }
+    private async executeRaw(call: ToolCall, ctx: ToolCtx): Promise<ToolResult> {
         const tool = this.get(call.tool);
         if (!tool)
             return { ok: false, output: `unknown tool: ${String(call.tool)}`, code: "INVALID_ARGS" };
+        const validation = validateToolArgs(call);
+        if (validation.ok === false)
+            return { ok: false, output: validation.output, code: "INVALID_ARGS", hint: validation.hint };
         const toolCtx: ToolCtx = { ...ctx, catalogHash: this.catalogHash };
         const prepared = tool.prepare(call, toolCtx);
         if (prepared.ok === false)
@@ -207,10 +196,12 @@ export class ToolRegistry {
             }
             rememberApproval(approvalKey(tool.name, call, ctx.cwd), this.catalogHash, resolved.scope);
         }
+        const startedAt = Date.now();
         try {
             let result: ToolResult = await tool.execute(call, toolCtx);
             result = {
                 ...result,
+                elapsedMs: Date.now() - startedAt,
                 sideEffects: normalizeSideEffects(result.sideEffects),
                 ...(preAudit && !result.egress ? { egress: preAudit } : {}),
             };
@@ -239,6 +230,7 @@ export class ToolRegistry {
                     code: "EGRESS_DENY",
                     hint: "Egress policy blocked this tool output before it reached the model.",
                     sideEffects: result.sideEffects,
+                    elapsedMs: Date.now() - startedAt,
                     egress: egressAudit(egressDecision),
                 };
             }
@@ -256,13 +248,15 @@ export class ToolRegistry {
                     output: formatEgressDenial(egressDecision),
                     code: "EGRESS_DENY",
                     hint: "Egress policy blocked this error output before it reached the model.",
+                    elapsedMs: Date.now() - startedAt,
                     egress: egressAudit(egressDecision),
                 };
             }
             return {
                 ok: false,
                 output,
-                code: errorCode(err),
+                code: toolErrorCodeFrom(err),
+                elapsedMs: Date.now() - startedAt,
                 ...(preAudit ? { egress: preAudit } : {}),
                 ...(postEgress.decision ? { egress: egressAudit(postEgress.decision) } : {}),
             };

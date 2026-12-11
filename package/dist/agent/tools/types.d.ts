@@ -1,10 +1,15 @@
 export type StateScope = "call" | "turn" | "session";
 export type RevalidateKey = "trust" | "sandboxRoots" | "schema" | "modelCaps";
-export type ToolErrorCode = "ENOENT" | "EACCES" | "EEXIST" | "ENOTDIR" | "EISDIR" | "EXDEV" | "INVALID_ARGS" | "SANDBOX_DENY" | "APPROVAL_DENY" | "EGRESS_DENY" | "NOT_FOUND" | "ABORTED" | "UNKNOWN";
+export type ToolErrorCode = "ENOENT" | "EACCES" | "EEXIST" | "ENOTDIR" | "EISDIR" | "EXDEV" | "INVALID_ARGS" | "SANDBOX_DENY" | "APPROVAL_DENY" | "EGRESS_DENY" | "NOT_FOUND" | "ABORTED" | "IO_FAILED" | "STORAGE_FULL" | "BUSY" | "TIMEOUT" | "UNAVAILABLE" | "UNKNOWN";
 export interface SideEffects {
     touched?: string[];
     created?: string[];
     removed?: string[];
+}
+export interface ToolReceipt {
+    path: string;
+    bytes: number;
+    hash8: string;
 }
 export interface EgressAudit {
     outlet: string;
@@ -34,6 +39,7 @@ export interface ToolResult {
     rawOutput?: string;
     droppedChars?: number;
     code?: ToolErrorCode;
+    retryable?: boolean;
     hint?: string;
     truncated?: boolean;
     totalLines?: number;
@@ -57,6 +63,9 @@ export interface ToolResult {
     check?: ToolCheckResult;
     egress?: EgressAudit;
     sideEffects?: SideEffects;
+    receipt?: ToolReceipt;
+    receipts?: ToolReceipt[];
+    elapsedMs?: number;
 }
 export interface ToolCtx {
     cwd: string;

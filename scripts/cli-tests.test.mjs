@@ -408,6 +408,8 @@ test("I18N: -h follows FASTCODE_LANG and slash help has zh descriptions", async 
     assert.match(zh.stdout, /用法/);
     assert.match(zh.stdout, /多模型 TUI/);
     assert.match(zh.stdout, /启动 TUI/);
+    assert.match(zh.stdout, /卸载程序/);
+    assert.match(zh.stdout, /更新全局安装/);
     const en = spawnSync(process.execPath, [cli, "-h"], {
         cwd: home,
         encoding: "utf8",
@@ -417,6 +419,8 @@ test("I18N: -h follows FASTCODE_LANG and slash help has zh descriptions", async 
     assert.equal(en.status, 0);
     assert.match(en.stdout, /Usage/);
     assert.match(en.stdout, /Launch the TUI/);
+    assert.match(en.stdout, /npm uninstall -g @datename\/fastcode-termux/);
+    assert.match(en.stdout, /npm install -g @datename\/fastcode-termux@latest/);
 
     const { setLocale } = await import("../package/dist/i18n/index.js");
     const { helpCommand } = await import("../package/dist/commands/help.js");
@@ -447,7 +451,6 @@ test("N1 redaction rules cover short sk, Authorization and Cookie", async () => 
 
 test("Y6 -- carries trailing flags as prompt", () => {
     const out = run(["--ui", "plain", "--", "hello", "--ui", "json"]);
-    assert.notEqual(out.status, 2);
     assert.ok(!/Unknown flag/.test(out.stderr), out.stderr);
 });
 
@@ -492,3 +495,316 @@ test("Y7 unknown flag exits 1 like unknown command", () => {
     assert.match(out.stderr, /Unknown flag/);
 });
 
+
+test("D3/C2 max_turns exits 2 with terminal summary turn", async () => {
+    await writeFile(join(home, "config.json"), JSON.stringify({
+        providerId: "custom",
+        model: "mock",
+        agentMode: true,
+        maxAgentTurns: 1,
+        egress: { enabled: false, mode: "off" },
+    }));
+    let requests = 0;
+    const server = createServer((req, res) => {
+        req.on("data", () => { });
+        req.on("end", () => {
+            requests += 1;
+            res.writeHead(200, { "content-type": "text/event-stream" });
+            const text = requests === 1
+                ? 'Running.\n<fastcode_tool>{"tool":"pwd"}</fastcode_tool>'
+                : "Done.";
+            res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`);
+            res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n`);
+            res.write("data: [DONE]\n\n");
+            res.end();
+        });
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = server.address().port;
+    try {
+        const out = await runAsync(["--ui", "json", "-p", "run"], {
+            FASTCODE_BASE_URL: `http://127.0.0.1:${port}/v1`,
+            FASTCODE_MODEL: "mock",
+            FASTCODE_TOOL_PROTOCOL: "legacy",
+        });
+        assert.equal(out.code, 2, out.err);
+        const events = out.out.trim().split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line));
+        const done = events.find((event) => event.event === "done");
+        const summary = events.find((event) => event.event === "summary");
+        assert.equal(done.stop_reason, "max_turns");
+        assert.equal(summary.stop_reason, "max_turns");
+        assert.equal(summary.turn, done.turn);
+        assert.equal(events.at(-1).event, "summary");
+    }
+    finally {
+        server.closeAllConnections?.();
+        server.close();
+    }
+});
+
+test("D3 gate accepts type or event and rejects conflict", async () => {
+    const { parseGateDecision } = await import("../package/dist/agent/approval-json.js");
+    const request = {
+        id: "gate-type-test",
+        tool: "shell",
+        args: {},
+        reason: "test",
+        options: [
+            { label: "Allow once", kind: "allow", scope: "once" },
+            { label: "Deny", kind: "deny" },
+        ],
+        defaultIndex: 1,
+    };
+    const base = { v: 1, id: request.id, option: "allow-0" };
+    const byType = parseGateDecision(request, JSON.stringify({ ...base, type: "gate:decision" }));
+    const byEvent = parseGateDecision(request, JSON.stringify({ ...base, event: "gate:decision" }));
+    const conflict = parseGateDecision(request, JSON.stringify({ ...base, type: "gate:decision", event: "gate:ask" }));
+    const wrongType = parseGateDecision(request, JSON.stringify({ ...base, type: "gate:ask" }));
+    assert.equal(byType.decision.kind, "allow");
+    assert.equal(byEvent.decision.kind, "allow");
+    assert.equal(conflict.decision.kind, "deny");
+    assert.equal(wrongType.decision.kind, "deny");
+});
+
+test("D3 exitCodeForStopReason maps all terminal reasons", async () => {
+    const { exitCodeForStopReason } = await import("../package/dist/headless.js");
+    assert.equal(exitCodeForStopReason("complete"), 0);
+    for (const reason of ["max_turns", "token_budget", "cost_budget", "loop_detected", "aborted", "incomplete", "stream_error", "protocol_error"]) {
+        assert.equal(exitCodeForStopReason(reason), 2, reason);
+    }
+    assert.equal(exitCodeForStopReason("unknown"), 3);
+});
+
+test("D3 exit 2: token budget", async () => {
+    await writeFile(join(home, "config.json"), JSON.stringify({
+        providerId: "custom",
+        model: "mock",
+        agentMode: true,
+        egress: { enabled: false, mode: "off" },
+    }));
+    const out = await runAsync(["--ui", "json", "-p", "hi"], {
+        FASTCODE_TOKEN_BUDGET: "1",
+    });
+    assert.equal(out.code, 2, out.err);
+    const events = out.out.trim().split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line));
+    const done = events.find((event) => event.event === "done");
+    const summary = events.find((event) => event.event === "summary");
+    assert.equal(done.stop_reason, "token_budget");
+    assert.equal(summary.stop_reason, "token_budget");
+});
+
+test("D3 exit 2: premature stream end is incomplete", async () => {
+    await writeFile(join(home, "config.json"), JSON.stringify({
+        providerId: "custom",
+        model: "mock",
+        agentMode: false,
+        egress: { enabled: false, mode: "off" },
+    }));
+    const server = createServer((req, res) => {
+        req.on("data", () => { });
+        req.on("end", () => {
+            res.writeHead(200, { "content-type": "text/event-stream" });
+            res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "partial" } }] })}\n\n`);
+            res.end();
+        });
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = server.address().port;
+    try {
+        const out = await runAsync(["--ui", "json", "-p", "hi"], {
+            FASTCODE_BASE_URL: `http://127.0.0.1:${port}/v1`,
+            FASTCODE_MODEL: "mock",
+            FASTCODE_TOOL_PROTOCOL: "legacy",
+        });
+        assert.equal(out.code, 2, out.err);
+        const events = out.out.trim().split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line));
+        assert.equal(events.find((event) => event.event === "done").stop_reason, "incomplete");
+    }
+    finally {
+        server.closeAllConnections?.();
+        server.close();
+    }
+});
+
+test("D3 exit 2: repeated side-effecting calls stop as loop_detected", async () => {
+    await writeFile(join(home, "config.json"), JSON.stringify({
+        providerId: "custom",
+        model: "mock",
+        agentMode: true,
+        maxAgentTurns: 8,
+        egress: { enabled: false, mode: "off" },
+    }));
+    const server = createServer((req, res) => {
+        req.on("data", () => { });
+        req.on("end", () => {
+            res.writeHead(200, { "content-type": "text/event-stream" });
+            res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: '<fastcode_tool>{"tool":"write_file","path":"out.txt","content":"x"}</fastcode_tool>' } }] })}\n\n`);
+            res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n`);
+            res.write("data: [DONE]\n\n");
+            res.end();
+        });
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = server.address().port;
+    try {
+        const out = await runAsync(["--ui", "json", "-p", "loop"], {
+            FASTCODE_BASE_URL: `http://127.0.0.1:${port}/v1`,
+            FASTCODE_MODEL: "mock",
+            FASTCODE_TOOL_PROTOCOL: "legacy",
+        });
+        assert.equal(out.code, 2, out.err);
+        const events = out.out.trim().split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line));
+        assert.equal(events.find((event) => event.event === "done").stop_reason, "loop_detected");
+    }
+    finally {
+        server.closeAllConnections?.();
+        server.close();
+    }
+});
+
+test("D3 exit 2: connection reset is a run failure", async () => {
+    await writeFile(join(home, "config.json"), JSON.stringify({
+        providerId: "custom",
+        model: "mock",
+        agentMode: false,
+        egress: { enabled: false, mode: "off" },
+    }));
+    const server = createServer((req, res) => {
+        req.on("data", () => { });
+        req.on("end", () => { res.destroy(); });
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = server.address().port;
+    try {
+        const out = await runAsync(["--ui", "json", "-p", "hi"], {
+            FASTCODE_BASE_URL: `http://127.0.0.1:${port}/v1`,
+            FASTCODE_MODEL: "mock",
+            FASTCODE_TOOL_PROTOCOL: "legacy",
+        });
+        assert.equal(out.code, 2, out.err);
+        const events = out.out.trim().split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line));
+        const done = events.find((event) => event.event === "done");
+        assert.ok(["stream_error", "incomplete"].includes(done.stop_reason));
+    }
+    finally {
+        server.closeAllConnections?.();
+        server.close();
+    }
+});
+
+test("D3 exit 2: persistent malformed tool markup is protocol_error", async () => {
+    await writeFile(join(home, "config.json"), JSON.stringify({
+        providerId: "custom",
+        model: "mock",
+        agentMode: true,
+        maxAgentTurns: 4,
+        egress: { enabled: false, mode: "off" },
+    }));
+    const server = createServer((req, res) => {
+        req.on("data", () => { });
+        req.on("end", () => {
+            res.writeHead(200, { "content-type": "text/event-stream" });
+            res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: '<fastcode_tool>{"tool":</fastcode_tool>' } }] })}\n\n`);
+            res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n`);
+            res.write("data: [DONE]\n\n");
+            res.end();
+        });
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = server.address().port;
+    try {
+        const out = await runAsync(["--ui", "json", "-p", "bad"], {
+            FASTCODE_BASE_URL: `http://127.0.0.1:${port}/v1`,
+            FASTCODE_MODEL: "mock",
+            FASTCODE_TOOL_PROTOCOL: "legacy",
+        });
+        assert.equal(out.code, 2, out.err);
+        const events = out.out.trim().split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line));
+        const done = events.find((event) => event.event === "done");
+        assert.equal(done.stop_reason, "protocol_error");
+    }
+    finally {
+        server.closeAllConnections?.();
+        server.close();
+    }
+});
+
+test("D3 exit 2: cost budget", async () => {
+    await writeFile(join(home, "config.json"), JSON.stringify({
+        providerId: "custom",
+        model: "gpt-4o",
+        agentMode: true,
+        maxAgentTurns: 3,
+        egress: { enabled: false, mode: "off" },
+    }));
+    const server = createServer((req, res) => {
+        req.on("data", () => { });
+        req.on("end", () => {
+            res.writeHead(200, { "content-type": "text/event-stream" });
+            res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: '<fastcode_tool>{"tool":"pwd"}</fastcode_tool>' } }] })}\n\n`);
+            res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 1000, completion_tokens: 1000, total_tokens: 2000 } })}\n\n`);
+            res.write("data: [DONE]\n\n");
+            res.end();
+        });
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = server.address().port;
+    try {
+        const out = await runAsync(["--ui", "json", "-p", "cost"], {
+            FASTCODE_BASE_URL: `http://127.0.0.1:${port}/v1`,
+            FASTCODE_MODEL: "gpt-4o",
+            FASTCODE_TOOL_PROTOCOL: "legacy",
+            FASTCODE_COST_BUDGET_USD: "0.000001",
+        });
+        assert.equal(out.code, 2, out.err);
+        const events = out.out.trim().split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line));
+        const done = events.find((event) => event.event === "done");
+        const summary = events.find((event) => event.event === "summary");
+        assert.equal(done.stop_reason, "cost_budget");
+        assert.equal(summary.stop_reason, "cost_budget");
+    }
+    finally {
+        server.closeAllConnections?.();
+        server.close();
+    }
+});
+
+test("D3 v1: canonical fields and compatibility aliases coexist", async () => {
+    await writeFile(join(home, "config.json"), JSON.stringify({
+        providerId: "custom",
+        model: "mock",
+        agentMode: false,
+        egress: { enabled: false, mode: "off" },
+    }));
+    const server = createServer((req, res) => {
+        req.on("data", () => { });
+        req.on("end", () => {
+            res.writeHead(200, { "content-type": "text/event-stream" });
+            res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "ok" } }] })}\n\n`);
+            res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n`);
+            res.write("data: [DONE]\n\n");
+            res.end();
+        });
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = server.address().port;
+    try {
+        const out = await runAsync(["--ui", "json", "-p", "alias"], {
+            FASTCODE_BASE_URL: `http://127.0.0.1:${port}/v1`,
+            FASTCODE_MODEL: "mock",
+            FASTCODE_TOOL_PROTOCOL: "legacy",
+        });
+        assert.equal(out.code, 0, out.err);
+        const events = out.out.trim().split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line));
+        for (const event of events) {
+            assert.equal(event.type, event.event);
+        }
+        const done = events.find((event) => event.type === "done");
+        assert.equal(done.stop_reason, done.stopReason);
+        assert.equal(done.final_text, done.finalText);
+    }
+    finally {
+        server.closeAllConnections?.();
+        server.close();
+    }
+});

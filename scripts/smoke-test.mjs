@@ -723,6 +723,68 @@ const plainRead = await agentTools.runAgentTool({ tool: "read_file", path: "a.tx
 ok("read_file plain read keeps the old output and reports lines", plainRead.ok === true && plainRead.output.includes("hello needle") && plainRead.returnedLines >= 1, JSON.stringify(plainRead));
 const missingRead = await agentTools.runAgentTool({ tool: "read_file", path: "no-such-file.txt" }, tmp);
 ok("read_file missing file is a structured ENOENT", missingRead.ok === false && missingRead.code === "ENOENT", JSON.stringify(missingRead));
+const unknownArg = await agentTools.runAgentTool({ tool: "pwd", bogus: true }, tmp);
+ok("[48] unknown tool argument is rejected", unknownArg.ok === false && unknownArg.code === "INVALID_ARGS" && unknownArg.receipt === undefined && /unknown argument "bogus"/.test(unknownArg.output), JSON.stringify(unknownArg));
+const wrongArgType = await agentTools.runAgentTool({ tool: "read_file", path: 123 }, tmp);
+ok("[48] wrong tool argument type is rejected", wrongArgType.ok === false && wrongArgType.code === "INVALID_ARGS" && /expected string/.test(wrongArgType.output), JSON.stringify(wrongArgType));
+const missingArg = await agentTools.runAgentTool({ tool: "read_file" }, tmp);
+ok("[48] missing required tool argument is rejected", missingArg.ok === false && missingArg.code === "INVALID_ARGS" && /missing required argument "path"/.test(missingArg.output), JSON.stringify(missingArg));
+const minArg = await agentTools.runAgentTool({ tool: "read_file", path: "a.txt", offset: 0 }, tmp);
+ok("[48] tool argument minimum is enforced", minArg.ok === false && /expected >= 1/.test(minArg.output), JSON.stringify(minArg));
+const maxArg = await agentTools.runAgentTool({ tool: "read_file", path: "a.txt", limit: 3000 }, tmp);
+ok("[48] tool argument maximum is enforced", maxArg.ok === false && /expected <= 2000/.test(maxArg.output), JSON.stringify(maxArg));
+const arrayArg = await agentTools.runAgentTool({ tool: "read_many", paths: "a.txt" }, tmp);
+ok("[48] tool array argument type is enforced", arrayArg.ok === false && /expected array/.test(arrayArg.output), JSON.stringify(arrayArg));
+const boolArg = await agentTools.runAgentTool({ tool: "copy_file", from: "a.txt", to: "a-copy.txt", overwrite: "yes" }, tmp);
+ok("[48] tool boolean argument type is enforced", boolArg.ok === false && /expected boolean/.test(boolArg.output), JSON.stringify(boolArg));
+const toolErrors = await load("agent/tools/error-codes.js");
+const errnoCases = [
+    ["ENOENT", false, "ENOENT"],
+    ["EMFILE", true, "UNAVAILABLE"],
+    ["ENFILE", true, "UNAVAILABLE"],
+    ["EACCES", false, "EACCES"],
+    ["EPERM", false, "EACCES"],
+    ["EEXIST", false, "EEXIST"],
+    ["ENOTDIR", false, "ENOTDIR"],
+    ["EISDIR", false, "EISDIR"],
+    ["ENOSPC", false, "STORAGE_FULL"],
+    ["EDQUOT", false, "STORAGE_FULL"],
+    ["EROFS", false, "EACCES"],
+    ["EIO", false, "IO_FAILED"],
+    ["EBUSY", true, "BUSY"],
+    ["ETIMEDOUT", true, "TIMEOUT"],
+    ["EAGAIN", true, "UNAVAILABLE"],
+    ["EXDEV", false, "EXDEV"],
+    ["NOPE", false, "UNKNOWN"],
+];
+const errnoResults = errnoCases.map(([errno, retryable, expected]) => {
+    const actual = toolErrors.toolErrorCodeFrom({ code: errno });
+    return { errno, actual, expected, retryable: toolErrors.isRetryableToolError(actual), expectedRetryable: retryable };
+});
+const fallbackResults = [
+    ["outside sandbox", "SANDBOX_DENY"],
+    ["not trusted", "APPROVAL_DENY"],
+    ["aborted", "ABORTED"],
+].map(([message, expected]) => ({ message, actual: toolErrors.toolErrorCodeFrom({ message }), expected }));
+ok("[48] errno matrix and message fallbacks", errnoResults.every((item) => item.actual === item.expected && item.retryable === item.expectedRetryable) && fallbackResults.every((item) => item.actual === item.expected) && toolErrors.normalizeToolResult({ ok: false, output: "x", code: "TIMEOUT" }).retryable === true, JSON.stringify({ errnoResults, fallbackResults }));
+const normalizedFailure = toolErrors.normalizeToolResult({ ok: false, output: "x" });
+ok("[48] normalizeResult fills code and retryable", normalizedFailure.code === "UNKNOWN" && normalizedFailure.retryable === false && plainRead.retryable === false, JSON.stringify(normalizedFailure));
+const registryModule = await load("agent/registry.js");
+ok("[48] tool catalog hash stays at baseline", registryModule.toolCatalogHash() === "24ab5ac5", registryModule.toolCatalogHash());
+ok("[48] tool results expose elapsedMs", typeof plainRead.elapsedMs === "number" && plainRead.elapsedMs >= 0, JSON.stringify(plainRead));
+const eventStreamContract = await load("agent/event-stream.js");
+const resultFrame = eventStreamContract.serializeAgentEvent({
+    type: "tool_result",
+    id: "tc_test",
+    call: { tool: "write_file" },
+    ok: false,
+    output: "bad",
+    code: "INVALID_ARGS",
+    retryable: false,
+    receipt: { path: "b.txt", bytes: 1, hash8: "1234abcd" },
+    elapsedMs: 7,
+});
+ok("[48] tool_result frame forwards retryable/receipt/elapsed", resultFrame?.retryable === false && resultFrame?.receipt?.hash8 === "1234abcd" && resultFrame?.elapsed_ms === 7, JSON.stringify(resultFrame));
 const outsideDir = mkdtempSync(join(tmpdir(), "fastcode-outside-"));
 writeFileSync(join(outsideDir, "secret.txt"), "secret" + LF, "utf8");
 let escapeLink = false;
@@ -765,7 +827,7 @@ if (danglingWriteLink) {
     const danglingWrite = await agentTools.runAgentTool({ tool: "write_file", path: "dangling-write", content: "PWNED" }, tmp);
     ok("B2-01 write_file refuses a dangling symlink target", danglingWrite.ok === false && !existsSync(danglingOutsideTarget), danglingWrite.output);
     const danglingAppend = await agentTools.runAgentTool({ tool: "append_file", path: "dangling-write", content: "PWNED" }, tmp);
-    ok("B2-01 append_file refuses a dangling symlink target", danglingAppend.ok === false && !existsSync(danglingOutsideTarget), danglingAppend.output);
+    ok("B2-01 append_file refuses a dangling symlink target", danglingAppend.ok === false && danglingAppend.receipt === undefined && !existsSync(danglingOutsideTarget), danglingAppend.output);
     const danglingCopy = await agentTools.runAgentTool({ tool: "copy_file", from: "a.txt", to: "dangling-write" }, tmp);
     ok("B2-01 copy_file refuses a dangling symlink target", danglingCopy.ok === false && !existsSync(danglingOutsideTarget), danglingCopy.output);
 }
@@ -2769,16 +2831,56 @@ ok("untrusted side-effect tools are denied", untrustedWrite.ok === false && untr
 process.env.FASTCODE_TRUST_ALL = "1";
 const allowedShell = await agentTools.runAgentTool({ tool: "shell", command: "echo ok" }, stage0);
 ok("trusted shell executes", allowedShell.ok === true && allowedShell.output.includes("ok"), allowedShell.output);
-const failedShell = await agentTools.runAgentTool({ tool: "shell", command: 'node -e "process.exit(3)"' }, stage0);
+  const hugeShell = await agentTools.runAgentTool({ tool: "shell", command: `node -e "process.stdout.write('x'.repeat(300000))"` }, stage0);
+  ok("[48] shell retained-window truncation is marked", hugeShell.droppedChars > 0 && /truncated \d+ chars from retained output/.test(hugeShell.output), JSON.stringify({ dropped: hugeShell.droppedChars, tail: hugeShell.output.slice(-120) }));
+  const failedShell = await agentTools.runAgentTool({ tool: "shell", command: 'node -e "process.exit(3)"' }, stage0);
 const cwdShell = await agentTools.runAgentTool({ tool: "shell", command: "pwd", cwd: "/system" }, stage0);
 ok("#148 shell exposes the exit code and rejects an ignored cwd",
     failedShell.ok === false && /exit 3/.test(failedShell.output) &&
-        cwdShell.ok === false && /cwd is not supported/.test(cwdShell.output),
+        cwdShell.ok === false && /cwd is not supported|unknown argument "cwd"/.test(cwdShell.output),
     JSON.stringify({ failed: failedShell.output, cwd: cwdShell.output }));
 const trustedWrite = await agentTools.runAgentTool({ tool: "write_file", path: "b.txt", content: "x" }, stage0);
 const trustedWriteEffects = trustedWrite.sideEffects ?? {};
 ok("trusted writes report sideEffects", trustedWrite.ok === true && ((trustedWriteEffects.touched ?? []).length + (trustedWriteEffects.created ?? []).length) === 1 &&
-    typeof trustedWrite.oldText === "string" && trustedWrite.newText === "x" && trustedWrite.changedStartLine >= 1, JSON.stringify(trustedWrite));
+  typeof trustedWrite.oldText === "string" && trustedWrite.newText === "x" && trustedWrite.changedStartLine >= 1, JSON.stringify(trustedWrite));
+ok("[48] write_file returns a receipt", trustedWrite.receipt?.path.endsWith("b.txt") && trustedWrite.receipt.bytes === 1 && /^[0-9a-f]{8}$/.test(trustedWrite.receipt.hash8), JSON.stringify(trustedWrite.receipt));
+const trustedCopy = await agentTools.runAgentTool({ tool: "copy_file", from: "b.txt", to: "b-copy.txt" }, stage0);
+ok("[48] copy_file returns a receipt", trustedCopy.ok === true && trustedCopy.receipt?.path.endsWith("b-copy.txt") && trustedCopy.receipt.bytes === 1 && trustedCopy.receipt.hash8 === trustedWrite.receipt?.hash8, JSON.stringify(trustedCopy));
+const copyConflict = await agentTools.runAgentTool({ tool: "copy_file", from: "b.txt", to: "b-copy.txt" }, stage0);
+ok("[48] failed copy has no success receipt", copyConflict.ok === false && copyConflict.code === "EEXIST" && copyConflict.receipt === undefined, JSON.stringify(copyConflict));
+const receiptModule = await load("agent/tools/receipt.js");
+const receiptVectors = [
+    ["", "e3b0c442", 0],
+    ["hello", "2cf24dba", 5],
+    ["中文", "72726d88", 6],
+    ["😀", "f0443a34", 4],
+    ["a\nb", "7e18f737", 3],
+    ["a\r\nb", "18745f36", 4],
+    ["a\n", "87428fc5", 2],
+    ["x".repeat(10000), "e4ee97ec", 10000],
+    [JSON.stringify({ b: 1, a: 2 }), "a1d46c3c", 13],
+    [JSON.stringify({ a: 2, b: 1 }), "d3626ac3", 13],
+];
+const receiptGolden = receiptVectors.map(([input, hash8, bytes]) => {
+    const actual = receiptModule.fileReceipt("golden.txt", input);
+    return { hash8: actual.hash8, bytes: actual.bytes, expectedHash8: hash8, expectedBytes: bytes };
+});
+ok("[48] receipt hash8 golden vectors", receiptGolden.every((item) => item.hash8 === item.expectedHash8 && item.bytes === item.expectedBytes), JSON.stringify(receiptGolden));
+const appendReceipt = await agentTools.runAgentTool({ tool: "append_file", path: "receipt-append.txt", content: "中文\n" }, stage0);
+const appendFinal = readFileSync(join(stage0, "receipt-append.txt"), "utf8");
+ok("[48] append_file receipt matches final content", appendReceipt.ok === true && appendReceipt.receipt?.hash8 === receiptModule.fileReceipt("receipt-append.txt", appendFinal).hash8 && appendReceipt.receipt?.bytes === Buffer.byteLength(appendFinal, "utf8"), JSON.stringify(appendReceipt));
+writeFileSync(join(stage0, "receipt-replace.txt"), "a a a", "utf8");
+const replaceReceipt = await agentTools.runAgentTool({ tool: "replace_in_file", path: "receipt-replace.txt", find: "a", replace: "b", expectedMatches: 3 }, stage0);
+const replaceFinal = readFileSync(join(stage0, "receipt-replace.txt"), "utf8");
+ok("[48] replace_in_file receipt matches final content", replaceReceipt.ok === true && replaceReceipt.receipt?.hash8 === receiptModule.fileReceipt("receipt-replace.txt", replaceFinal).hash8 && replaceFinal === "b b b", JSON.stringify(replaceReceipt));
+const patchReceipt = await agentTools.runAgentTool({ tool: "apply_patch", patch: "*** Begin Patch\n*** Add File: receipt-patch.txt\n+hello\n*** End Patch" }, stage0);
+const patchFinal = readFileSync(join(stage0, "receipt-patch.txt"), "utf8");
+ok("[48] apply_patch receipts match final content", patchReceipt.ok === true && patchReceipt.receipts?.length === 1 && patchReceipt.receipts[0].hash8 === receiptModule.fileReceipt("receipt-patch.txt", patchFinal).hash8 && patchFinal === "hello\n", JSON.stringify(patchReceipt));
+const toolsCommandModule = await load("commands/tools.js");
+const toolSchemaModule = await load("agent/tool-schemas.js");
+const toolsText = toolsCommandModule.toolsCommand.run().message;
+const schemaNames = toolSchemaModule.toolSchemas().map((schema) => schema.function.name);
+ok("[48] /tools is generated from tool schemas", schemaNames.length === 15 && schemaNames.every((name) => toolsText.includes("  " + name.padEnd(17))));
 const checkConfigBefore = store.loadConfig();
 writeFileSync(join(stage0, "check.mjs"), [
     "import { writeFileSync } from 'node:fs';",
@@ -2811,7 +2913,7 @@ ok("replace_in_file reports the exact match count",
     JSON.stringify(replaceOk));
 const replaceMismatch = await agentTools.runAgentTool({ tool: "replace_in_file", path: "replace.txt", find: "b", replace: "c", expectedMatches: 2 }, stage0);
 ok("replace_in_file expectedMatches mismatch leaves the file unchanged",
-    replaceMismatch.ok === false && replaceMismatch.code === "INVALID_ARGS" && readFileSync(join(stage0, "replace.txt"), "utf8") === "b b b",
+    replaceMismatch.ok === false && replaceMismatch.code === "INVALID_ARGS" && replaceMismatch.receipt === undefined && readFileSync(join(stage0, "replace.txt"), "utf8") === "b b b",
     JSON.stringify(replaceMismatch));
 const replaceMissing = await agentTools.runAgentTool({ tool: "replace_in_file", path: "replace.txt", find: "zzz", replace: "y" }, stage0);
 ok("replace_in_file not-found is structured", replaceMissing.ok === false && replaceMissing.code === "NOT_FOUND", JSON.stringify(replaceMissing));
@@ -3588,7 +3690,7 @@ ok("P3-1 large write approval allows the write",
 const sandboxPatch = ["*** Begin Patch", "*** Add File: ../outside-patch.txt", "+x", "*** End Patch", ""].join(LF);
 const sandboxPatchDenied = await agentTools.runAgentTool({ tool: "apply_patch", patch: sandboxPatch }, stage0);
 ok("apply_patch reports SANDBOX_DENY for an escaped target",
-    sandboxPatchDenied.ok === false && sandboxPatchDenied.code === "SANDBOX_DENY" && /outside sandbox/i.test(sandboxPatchDenied.output),
+    sandboxPatchDenied.ok === false && sandboxPatchDenied.code === "SANDBOX_DENY" && sandboxPatchDenied.receipts === undefined && /outside sandbox/i.test(sandboxPatchDenied.output),
     JSON.stringify(sandboxPatchDenied));
 const bigPatchBody = Array.from({ length: 205 }, (_value, index) => `+line ${index}`).join(LF);
 const bigPatch = ["*** Begin Patch", "*** Add File: big-approved.txt", bigPatchBody, "*** End Patch", ""].join(LF);
@@ -4375,8 +4477,11 @@ ok("#133 runtime capability memory wins without writing config",
 
 const schemasModule = await load("agent/tool-schemas.js");
 const schemas = schemasModule.toolSchemas();
-ok("tool schemas cover the registry", schemas.length === registry.registry.list().length &&
-    schemas.some((schema) => schema.function.name === "apply_patch" && schema.function.parameters.required.includes("patch")));
+const schemaNamesSorted = schemas.map((schema) => schema.function.name).sort();
+const registryNamesSorted = registry.registry.list().map((tool) => tool.name).sort();
+ok("tool schemas cover the registry", schemaNamesSorted.length === registryNamesSorted.length &&
+    schemaNamesSorted.every((name, index) => name === registryNamesSorted[index]) &&
+    schemas.some((schema) => schema.function.name === "apply_patch" && schema.function.parameters.required.includes("patch")), JSON.stringify({ schemaNamesSorted, registryNamesSorted }));
 const schemaParamNames = new Set();
 for (const schema of schemas) {
     for (const key of Object.keys(schema.function.parameters.properties))

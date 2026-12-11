@@ -39,7 +39,7 @@
 | 文件 | 职责 | 依赖 |
 |---|---|---|
 | src/agent/runner.ts | 纯 async generator：压缩、预算、协议选择、工具执行、loop detection、checkpoint、abort；请求前 `pairToolMessages`，写入 tool 消息前按 `toolMessageLimit` 兜底，提前 break 时为未执行调用补 tool 占位；native 参数修复失败不执行工具，连续协议错误在合法轮清零，`protocol_error` 带 `detail` | stream, registry, guards, compaction, model-meta, net, tools, session/projection, lib/values |
-| src/agent/registry.ts | 工具注册表；startup 契约断言；prepare → egress → approve → execute → post-write check（仅 write/append/replace/apply_patch/copy）；shell Hard Block 后、soft-gate 前检查 trust；toolCatalogHash | config/trust, guards, tools/index, policy/egress, check-loop |
+| src/agent/registry.ts | 工具注册表；startup 契约断言；`validateToolArgs` → prepare → egress → approve → execute → `normalizeToolResult` → post-write check（仅 write/append/replace/apply_patch/copy）；shell Hard Block 后、soft-gate 前检查 trust；toolCatalogHash | config/trust, guards, tools/index, tool-contract, tools/error-codes, policy/egress, check-loop |
 | src/agent/policy/egress.ts | 纯 egress 策略：敏感路径/内容标记/预算；audit/block/off；denyPaths/denyGlobs；registry 出口判定；路径目标经 `realpathOf` 解析 | guards, tools/types, lib/realpath |
 | src/agent/policy/defaults.ts | egress 默认值/类型；供 config/store 使用，避免加载 guards | 无 |
 
@@ -49,16 +49,19 @@
 |---|---|---|
 | src/agent/tools.ts | 兼容门面：re-export registry/runAgentTool/类型 | registry |
 | src/agent/tools/index.ts | 15 个工具注册 | 各工具 |
-| src/agent/tools/types.ts | Tool/ToolCtx/ToolResult/StateScope/Revalidate/SideEffects/ToolErrorCode；结构化 code/hint/truncated/行字节统计；`diffs` 多文件结构化 diff | lib/values |
+| src/agent/tools/types.ts | Tool/ToolCtx/ToolResult/StateScope/Revalidate/SideEffects/ToolErrorCode/ToolReceipt；结构化 code/retryable/hint/elapsedMs/truncated/行字节统计；`receipt(s)` 与 `diffs` 多文件结构化 diff | lib/values |
 | src/agent/tools/paths.ts | sandboxPath、sandboxWritePath、assertNotSymlink、allowedRoots、realpathOf（re-export）、sharedDirs；原子写入已移至 `lib/atomic-file.ts` | config/store, lib/platform, lib/realpath |
 | src/agent/tools/readers.ts | read/list/grep/walk；行区间读取先按字节预算裁剪、read_many 总预算/逐文件错误隔离/UTF-8 码点边界/提示计入预算、grep glob 与 regex 安全上限/context/maxResults、超长命中行裁剪 500 字节、读取上限 | ignore, limits, lib/glob |
 | src/agent/tools/validate.ts | 参数校验、preparePath、prepareWritePath | paths |
 | src/agent/tools/shell.ts | shell 工具 + 后台 session 轮询 | shell-session |
 | src/agent/tools/apply_patch.ts | ?? patch ????async??review pending ? fail closed????????? `diffs`?? `unified`??? `applied.files[].diff`??fallback ??? `atomic:false` | patch/*, lib/values, lib/atomic-file |
-| src/agent/tools/{read_file,read_many,write_file,append_file,copy_file,delete_file,list_files,make_dir,move_path,grep,replace_in_file,stat_path,pwd}.ts | 单工具实现；声明 stateScope/revalidate；结构化错误码与 sideEffects；read_file offset/limit、read_many 预算、grep 过滤、replace 计数、copy overwrite、delete recursive、move EXDEV 回退；write/append/copy/replace 目标用 `sandboxWritePath`；write/copy/replace 经 `lib/atomic-file` 原子写（O_NOFOLLOW、FUSE 回读/backup、断开硬链接），append 保持 append 语义并拒绝 `nlink>1`；write/append/replace 返回 oldText/newText/changedStartLine/行数/diffTruncated | paths/readers/validate, lib/values |
+| src/agent/tools/{read_file,read_many,write_file,append_file,copy_file,delete_file,list_files,make_dir,move_path,grep,replace_in_file,stat_path,pwd}.ts | 单工具实现；声明 stateScope/revalidate；结构化错误码与 sideEffects；read_file offset/limit、read_many 预算、grep 过滤、replace 计数、copy overwrite、delete recursive、move EXDEV 回退；write/append/copy/replace 目标用 `sandboxWritePath`；write/copy/replace 经 `lib/atomic-file` 原子写（O_NOFOLLOW、FUSE 回读/backup、断开硬链接），append 保持 append 语义并拒绝 `nlink>1`；write/append/replace 返回 oldText/newText/changedStartLine/行数/diffTruncated；write/append/replace/copy 返回 receipt，apply_patch 返回 receipts | paths/readers/validate/receipt, lib/values |
 | src/agent/protocol.ts | `<fastcode_tool>`/DSML/Hermes-Qwen/Mistral/Kimi/Llama 解析与剥离；`isCallBoundary` 只检查 256 字符后缀；`detectedDialects`；`hasUnexecutedToolMarkup`（围栏外未执行标记）；formatToolResults；AGENT_SYSTEM_PROMPT；检测到标记但 0 调用返回 errors，strip 只删已识别的良构块 | 无 |
 | src/agent/protocol-mode.ts | legacy/native/auto 选择；能力缓存；400/422/501 + tool/function 结构降级判定 | model-meta |
-| src/agent/tool-schemas.ts | 原生 function-calling JSON schema（15 工具） | types |
+| src/agent/tool-schemas.ts | 原生 function-calling JSON schema（15 工具）；也是 `validateToolArgs` 与 `/tools` 的单一源 | types |
+| src/agent/tool-contract.ts | registry 前置参数校验：未知键/缺失 required/类型/min/max；失败返回 INVALID_ARGS | tool-schemas, tools/types |
+| src/agent/tools/error-codes.ts | 错误码/errno/retryable 单一源；失败结果 `normalizeToolResult` 补 code/retryable | tools/types |
+| src/agent/tools/receipt.ts | 写后 receipt：`fileReceipt`（path/bytes/hash8）与流式 `hashTap` | tools/types |
 | src/agent/guards.ts | 三态危险命令判定；Hard Block/Soft Gate；声明式 shell 权限只作用于 Soft Gate；只读/副作用判定；指纹归一化；FASTCODE_LOOP_EXEMPT | shell-ast, policy/permissions |
 | src/agent/policy/permissions.ts | 声明式 shell 权限：全局 config + trusted 项目 `.fastcode/permissions{,.local}.json`；allow/deny glob（`/.../` 可选 regex，绝对 glob 不误判，regex 512 字符/嵌套量词上限），只作用于 Soft Gate；read/edit 尚未实现 | config/store, config/trust, lib/glob |
 | src/agent/check-loop.ts | post-write check：静态命令、`FASTCODE_CHECK_FILES`、超时进程树终止、redact、8KB 输出 | process-tree, child-env, tools/types |
@@ -114,7 +117,7 @@
 |---|---|
 | src/commands/index.ts | COMMANDS、findCommand、parseSlash |
 | about / cwd / clear / exit / help / config / cost / system / theme / reset | 基本信息与配置 |
-| agent / tools | agent 模式与工具说明 |
+| agent / tools | agent 模式与工具说明；`/tools` 列表由 `tool-schemas.ts` 生成 |
 | model / provider | 统一配置向导入口与参数快捷切换 |
 | effort | 思考强度 |
 | login / logout / whoami | Key 配置向导入口、provider 级 Key 绑定/登出/状态 |
@@ -206,9 +209,11 @@
 | scripts/build-portable.sh | release/ tar.gz/zip + npm pack + SHA256SUMS |
 | scripts/update-termux.sh | 目录/git/npm 更新 |
 | scripts/smoke-test.mjs | 回归（计数见 `fastcode/docs/VERIFICATION_BASELINE.md`） |
+| scripts/smoke-packed-install.mjs | npm pack → 临时 prefix 安装 → 检查契约模块 → `--version`/`-h` |
 | scripts/version-anchors.mjs | 只读扫描当前 package 版本的所有文本锚点；升级版本后用它核对 |
 | .github/workflows/release.yml | v* tag：构建资产、GitHub Release、npm publish |
-| .github/workflows/verify.yml | push/PR：Node 24、npm ci、npm run check、verify:artifacts、verify-gate、dist 无 modified/untracked |
+| .github/workflows/verify.yml | push/PR/manual：Ubuntu+Windows、npm ci/check/security、artifact self-test、packed-install、verify-gate、dist 无 modified/untracked |
+| .github/workflows/published-install-smoke.yml | schedule/manual：安装已发布 npm 包并运行 `--version`/`-h` |
 | scripts/verify-gate.mjs | CI 门禁自检：workflow 关键项、运行时字面量、`--self-test` 反证 |
 
 ## 测试与验证

@@ -5,6 +5,7 @@ export declare class EventStream {
     private readonly sink;
     private seq;
     private turn;
+    private lastEmittedTurn;
     constructor(sessionId: string, sink?: (line: string) => void);
     setTurn(turn: number): void;
     emit(event: Record<string, any>, turn?: number): void;

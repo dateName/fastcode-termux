@@ -36,25 +36,29 @@ export const shellTool: Tool = {
     },
 };
 
-function formatExec(result: ShellExecResult): { ok: boolean; output: string } {
+function formatExec(result: ShellExecResult): { ok: boolean; output: string; droppedChars?: number } {
     if (result.status !== "running") {
         const status = `${result.status}${result.exitCode !== undefined && result.exitCode !== null ? ` (exit ${result.exitCode})` : ""}`;
         const body = result.output && result.output.trim() ? result.output.trimEnd() : "";
-        return { ok: result.ok, output: body ? `${body}\n[${status}]` : `[${status}]` };
+        const truncated = result.droppedChars ? `\n[truncated ${result.droppedChars} chars from retained output]` : "";
+        return { ok: result.ok, output: (body ? `${body}\n[${status}]` : `[${status}]`) + truncated, ...(result.droppedChars ? { droppedChars: result.droppedChars } : {}) };
     }
     const header = `[session ${result.sessionId}] running`;
     const body = result.output ? "\n" + result.output : "";
+    const truncated = result.droppedChars ? `\n[truncated ${result.droppedChars} chars from retained output]` : "";
     return {
         ok: true,
-        output: `${header}${body}\n\nPoll with: {"tool":"shell","session_id":"${result.sessionId}"}`,
+        output: `${header}${body}${truncated}\n\nPoll with: {"tool":"shell","session_id":"${result.sessionId}"}`,
+        ...(result.droppedChars ? { droppedChars: result.droppedChars } : {}),
     };
 }
 
-function formatPoll(id: string, result: ShellExecResult): { ok: boolean; output: string } {
+function formatPoll(id: string, result: ShellExecResult): { ok: boolean; output: string; droppedChars?: number } {
     const status = result.status === "running"
         ? `running (next poll ~${Math.round((result.nextPollMs ?? 1000) / 1000)}s)`
         : `${result.status}${result.exitCode !== undefined && result.exitCode !== null ? ` (exit ${result.exitCode})` : ""}`;
     const header = `[session ${id}] ${status}`;
     const body = result.output ? "\n" + result.output : result.status === "running" ? "\n(no new output)" : "";
-    return { ok: result.ok, output: header + body };
+    const truncated = result.droppedChars ? `\n[truncated ${result.droppedChars} chars from retained output]` : "";
+    return { ok: result.ok, output: header + body + truncated, ...(result.droppedChars ? { droppedChars: result.droppedChars } : {}) };
 }

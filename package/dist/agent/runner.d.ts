@@ -1,6 +1,6 @@
 import type { ChatChunk, ChatMessage, NativeToolCall, Provider, ReasoningEffort, ToolSchema } from "../types.js";
 import type { ActiveFile } from "../session/log.js";
-import type { SideEffects, ToolCheckResult } from "./tools/types.js";
+import type { SideEffects, ToolCheckResult, ToolReceipt } from "./tools/types.js";
 import { type StructuredDiff } from "../lib/values.js";
 import { type CompactionConfig } from "./compaction.js";
 import { type ToolProtocol } from "./protocol-mode.js";
@@ -81,6 +81,7 @@ export type AgentEvent = {
     output: string;
     sideEffects?: SideEffects;
     code?: string;
+    retryable?: boolean;
     hint?: string;
     truncated?: boolean;
     totalLines?: number;
@@ -102,6 +103,9 @@ export type AgentEvent = {
     }>;
     atomic?: boolean;
     check?: ToolCheckResult;
+    receipt?: ToolReceipt;
+    receipts?: ToolReceipt[];
+    elapsedMs?: number;
     rawOutput?: string;
     droppedChars?: number;
 } | {
