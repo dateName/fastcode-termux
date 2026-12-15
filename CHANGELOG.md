@@ -8,7 +8,7 @@
 > 验证（Windows）：CLI 36/36、smoke 568/568、hook 13/13、security 25/25、bundle 2,276,925；POSIX/Termux 未实跑。
 
 - **D3/C2**：canonical `type`/`event`、done snake_case、summary 同 turn、运行期非 complete exit 2、`max_turns=2`
-- **48 工具入口**：参数 fail-closed、错误码/errno/retryable 单源、`elapsedMs`、receipt/receipts、`/tools` schema 生成、失败 normalize、shell 截断标记
+- **加强 工具入口**：参数 fail-closed、错误码/errno/retryable 单源、`elapsedMs`、receipt/receipts、`/tools` schema 生成、失败 normalize、shell 截断标记
 - **测试扩展**：T01 hash8 黄金向量、T02 文件 receipt、T03 errno 矩阵、T04 protocol_error E2E、T08 artifact self-test
 - **CI**：Ubuntu/Windows matrix、packed-install、published-install-smoke
 - **帮助**：`fastcode -h` 增加全局更新/卸载与删除 `~/.fastcode` 数据说明
