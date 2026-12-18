@@ -383,6 +383,10 @@ export async function parseCli() {
             const out = typeof cli.flags.out === "string" ? cli.flags.out : undefined;
             const withKeys = cli.flags.withKeys === true;
             const data = buildConfigExport(paths, { withKeys });
+            if (!data) {
+                console.error("No exportable config found: config, auth, trusted, and model-meta are missing or unreadable.");
+                process.exit(1);
+            }
             const text = JSON.stringify(data, null, 2);
             if (out) {
                 writeFileSync(out, text + "\n", { encoding: "utf8", mode: 0o600 });
@@ -448,10 +452,10 @@ export async function parseCli() {
             return { done: true };
         }
         if (rest[0] === "show") {
-            const idOrFile = rest[1] ?? all[0].id;
-            const file = resolveSessionFile(idOrFile);
-            if (rest[1] && !existsSync(file) && !existsSync(projectionPath(file))) {
-                console.error("No such session: " + rest[1]);
+            const requested = rest[1] ?? all[0].id;
+            const file = requested === "latest" ? latestSessionFile() : resolveSessionFile(requested);
+            if (!file || (rest[1] && !existsSync(file) && !existsSync(projectionPath(file)))) {
+                console.error("No such session: " + requested);
                 process.exit(1);
             }
             const full = cli.flags.full === true;
@@ -463,7 +467,7 @@ export async function parseCli() {
                 const text = String(value ?? "");
                 return full || text.length <= maxChars ? text : text.slice(0, maxChars) + "...";
             };
-            const inspection = inspectSession(idOrFile);
+            const inspection = inspectSession(file);
             if (inspection.status === "corrupt") {
                 console.error("[fastcode] session corrupt: " + inspection.reason);
                 process.exit(1);

@@ -5,12 +5,17 @@ import { parseJsonObjectWithRepair } from "../lib/values.js";
 import { compactMessages, DEFAULT_COMPACTION_CONFIG } from "./compaction.js";
 import { isLoopExempt, isReadOnlyToolCall, toolCallFingerprint } from "./guards.js";
 import { boundToolMessage } from "./limits.js";
+import { rawCollectionHint } from "../session/raw-output.js";
 import { pairToolMessages } from "../session/projection.js";
 import { isNativeUnsupportedError, isToolPairingError } from "./protocol-mode.js";
 import { formatToolResults, hasUnexecutedToolMarkup, parseToolCalls, stripToolCalls, systemPromptForFallback } from "./protocol.js";
 import { redactDeep, redactSensitive } from "./policy/sensitive.js";
 import { runStream } from "./stream.js";
+import { detectRepetition, repetitionGuardOptionsFromEnv } from "./repetition-guard.js";
+import { validatePromptText } from "./prompt-assembly.js";
+import { canonicalRequestEnvelope } from "./token-pressure.js";
 import { runAgentTool } from "./tools.js";
+import { DEFAULT_LOOP_DETECTION, loopDetectionFromEnv } from "./guard-config.js";
 export const LOOP_WARNING = "[loop detection] You appear to be repeating the same tool call. " +
     "Do not repeat it again: inspect the result you already have, or change approach.";
 /**
@@ -32,12 +37,12 @@ class LoopState {
     window;
     exemptReadOnly;
     constructor(options = {}) {
-        this.window = positive(options.window, 5);
+        this.window = positive(options.window, DEFAULT_LOOP_DETECTION.window);
         // A threshold above the window can never be reached: the sliding
         // window keeps at most `window` hits, so clamp both thresholds.
-        this.readOnlyThreshold = Math.min(positive(options.readOnlyThreshold, 5), this.window);
-        this.sideEffectThreshold = Math.min(positive(options.sideEffectThreshold, 3), this.window);
-        this.exemptReadOnly = options.exemptReadOnly === true;
+        this.readOnlyThreshold = Math.min(positive(options.readOnlyThreshold, DEFAULT_LOOP_DETECTION.readOnlyThreshold), this.window);
+        this.sideEffectThreshold = Math.min(positive(options.sideEffectThreshold, DEFAULT_LOOP_DETECTION.sideEffectThreshold), this.window);
+        this.exemptReadOnly = options.exemptReadOnly ?? DEFAULT_LOOP_DETECTION.exemptReadOnly;
     }
     check(fingerprint, readOnly) {
         if (readOnly && this.exemptReadOnly)
@@ -71,7 +76,7 @@ export async function* runAgent(options) {
     const maxTurns = Math.max(1, Math.floor(positive(options.maxTurns, 8)));
     const tokenBudget = optionalPositive(options.tokenBudget);
     const costBudget = optionalPositive(options.costBudgetUsd);
-    const loop = new LoopState(options.loopDetection);
+    const loop = new LoopState({ ...loopDetectionFromEnv(), ...(options.loopDetection ?? {}) });
     let history = [...(options.messages ?? []), { role: "user", content: options.prompt }];
     let currentText = "";
     let lastVisible = "";
@@ -94,6 +99,10 @@ export async function* runAgent(options) {
     let fellBack = false;
     let pairRetried = false;
     let activeSystem = options.system;
+    const stableTools = options.tools
+        ? Object.freeze(options.tools.map((schema) => JSON.parse(JSON.stringify(schema))))
+        : undefined;
+    const repetitionOptions = repetitionGuardOptionsFromEnv();
     const activeFiles = new Map();
     for (let turn = 0; turn < maxTurns; turn += 1) {
         if (signal?.aborted) {
@@ -161,6 +170,42 @@ export async function* runAgent(options) {
             yield { type: "error", kind: "cost_budget", message: errorMessage, text: lastVisible };
             break;
         }
+        const promptValidation = validatePromptText(activeSystem ?? "");
+        if (promptValidation.ok === false) {
+            stopReason = "protocol_error";
+            errorMessage = `System prompt validation failed before dispatch (${promptValidation.code}): ${promptValidation.error}`;
+            lastProtocolError = errorMessage;
+            break;
+        }
+        if (options.beforeRequest) {
+            let checkpointDecision;
+            try {
+                checkpointDecision = options.beforeRequest({
+                    turn: turn + 1,
+                    providerId: provider.id,
+                    model,
+                    system: activeSystem,
+                    messages: history,
+                    toolNames: stableTools?.map((tool) => tool.function.name) ?? [],
+                });
+            }
+            catch (err) {
+                checkpointDecision = { ok: false, error: String(err?.message ?? err) };
+            }
+            if (!checkpointDecision.ok) {
+                stopReason = "stream_error";
+                errorMessage = `Request checkpoint failed before dispatch: ${checkpointDecision.error ?? "unknown error"}`;
+                yield { type: "error", kind: "stream_error", message: errorMessage, text: lastVisible || undefined };
+                break;
+            }
+        }
+        const requestEnvelope = canonicalRequestEnvelope({
+            providerId: provider.id,
+            model,
+            system: activeSystem,
+            messages: history,
+            tools: protocol === "native" ? stableTools : undefined,
+        });
         currentText = "";
         let resetNotice = "";
         let streamed;
@@ -170,10 +215,12 @@ export async function* runAgent(options) {
                 messages: history,
                 system: activeSystem,
                 reasoningEffort: options.reasoningEffort,
-                ...(protocol === "native" && options.tools && options.tools.length > 0 ? { tools: options.tools } : {}),
+                ...(protocol === "native" && stableTools && stableTools.length > 0 ? { tools: stableTools } : {}),
             }, options.apiKey, {
                 signal,
                 idleTimeoutMs: options.idleTimeoutMs,
+                maxRetries: 1,
+                onRetry: (attempt) => options.onRetry?.(attempt),
                 onDelta: (delta, text) => {
                     currentText = text;
                     options.onDelta?.(delta, text);
@@ -213,14 +260,48 @@ export async function* runAgent(options) {
         }
         if (signal?.aborted) {
             stopReason = "aborted";
+            if (protocol === "native" && options.allowTools !== false && streamed.toolCalls?.length) {
+                yield { type: "assistant_raw", text: streamed.text, toolCalls: streamed.toolCalls, ...(streamed.reasoning ? { reasoning: streamed.reasoning } : {}) };
+                for (const native of streamed.toolCalls) {
+                    const id = native.id || `tc_${++toolCallSeq}`;
+                    const call = { tool: native.name };
+                    const output = "Cancelled before tool dispatch.";
+                    yield { type: "tool_call", id, call, native: true };
+                    yield { type: "tool_result", id, call, ok: false, output, code: "ABORTED", retryable: false };
+                }
+            }
             break;
         }
         if (resetNotice)
             yield { type: "notice", text: resetNotice };
-        if (streamed.retried > 0)
-            yield { type: "notice", text: `Network stream was interrupted; retried ${streamed.retried} time(s).` };
+        if (streamed.retried > 0) {
+            const details = (streamed.retryEvents ?? [])
+                .map((event) => `attempt ${event.attempt} after ${event.delayMs}ms: ${event.error}`)
+                .join("; ");
+            yield { type: "notice", text: `Network stream was interrupted; retried ${streamed.retried} time(s).${details ? ` ${details}` : ""}` };
+        }
         for (const warning of streamed.warnings ?? [])
             yield { type: "notice", text: warning };
+        const repetition = detectRepetition(streamed.text, repetitionOptions);
+        if (repetition) {
+            try {
+                options.onRepetition?.(repetition);
+            }
+            catch {
+                // Diagnostics must not alter the model turn.
+            }
+            yield {
+                type: "notice",
+                text: `Repetition detected in model output: ${repetition.unitLength}-char unit repeated ${repetition.repeats}× (${repetition.coveredChars} chars, mode=${repetition.mode}).`,
+            };
+            if (repetition.mode === "stop") {
+                stopReason = "loop_detected";
+                errorMessage = `Repetition guard stopped a repeated output (${repetition.unitLength}-char unit repeated ${repetition.repeats}×).`;
+                yield { type: "error", kind: "loop_detected", message: errorMessage, text: lastVisible || undefined };
+                yield { type: "checkpoint", turn: turn + 1, cwd, providerId: provider.id, model, activeFiles: Array.from(activeFiles.values()) };
+                break;
+            }
+        }
         if (streamed.usage) {
             consumedInput += streamed.usage.inputTokens ?? promptTokens;
             if (streamed.usage.costUsd === undefined) {
@@ -229,7 +310,7 @@ export async function* runAgent(options) {
                     streamed.usage.costUsd = estimated;
             }
             spentCost += streamed.usage.costUsd ?? 0;
-            yield { type: "usage", usage: streamed.usage };
+            yield { type: "usage", usage: streamed.usage, envelope: requestEnvelope };
         }
         else {
             consumedInput += promptTokens;
@@ -320,25 +401,45 @@ export async function* runAgent(options) {
                     }
                 }
                 yield { type: "tool_call", id, call, native: true };
-                const result = await runAgentTool(call, cwd, { signal, turn: turn + 1, requestApproval: options.requestApproval });
+                const result = await runAgentTool(call, cwd, { signal, turn: turn + 1, requestApproval: options.requestApproval, sessionFile: options.sessionFile });
                 const rawOutput = String(result.rawOutput ?? result.output ?? "");
-                if (typeof result.output === "string")
-                    result.output = boundToolMessage(result.output);
+                let collection;
+                if (rawOutput.length > 30_000 && options.saveRawOutput) {
+                    try {
+                        collection = options.saveRawOutput(rawOutput, Number(result.droppedChars ?? 0));
+                    }
+                    catch {
+                        collection = undefined;
+                    }
+                }
+                const rawRef = collection?.rawRef;
+                const baseOutput = typeof result.output === "string" ? boundToolMessage(result.output) : String(result.output ?? "");
+                const outputWithRawRef = baseOutput + rawCollectionHint(collection);
                 trackSideEffects(activeFiles, result.sideEffects);
                 if (result.egress)
                     yield { type: "egress_denied", ...result.egress };
-                yield { type: "tool_result", id, call, ok: Boolean(result.ok), output: String(result.output ?? ""), ...toolResultMeta(result), ...(rawOutput.length > 30_000 ? { rawOutput } : {}), ...(result.droppedChars ? { droppedChars: result.droppedChars } : {}) };
-                anchorChars += String(result.output ?? "").length;
-                history = [...history, { role: "tool", toolCallId: id, content: redactSensitive(String(result.output ?? "")).text }];
+                yield { type: "tool_result", id, call, ok: Boolean(result.ok), output: outputWithRawRef, ...toolResultMeta(result), ...(rawOutput.length > 30_000 ? { rawOutput } : {}), ...(rawRef ? { rawRef } : {}), ...(collection ? { collection } : {}), ...(result.droppedChars ? { droppedChars: result.droppedChars } : {}) };
+                anchorChars += outputWithRawRef.length;
+                history = [...history, { role: "tool", toolCallId: id, content: redactSensitive(outputWithRawRef).text }];
                 executed.add(id);
                 consecutiveProtocolErrors = 0;
                 lastProtocolError = "";
             }
             // Aborted or loop-stopped mid-batch: every tool_call_id still needs
             // a matching tool message, or the next request is invalid.
-            for (const id of nativeIds) {
+            for (let unexecutedIndex = 0; unexecutedIndex < nativeIds.length; unexecutedIndex += 1) {
+                const id = nativeIds[unexecutedIndex];
                 if (executed.has(id))
                     continue;
+                const native = nativeCalls[unexecutedIndex];
+                if (stopReason === "aborted") {
+                    const call = { tool: native.name };
+                    const output = "Cancelled before tool dispatch.";
+                    yield { type: "tool_call", id, call, native: true };
+                    yield { type: "tool_result", id, call, ok: false, output, code: "ABORTED", retryable: false };
+                    history = [...history, { role: "tool", toolCallId: id, content: redactSensitive(output).text }];
+                    continue;
+                }
                 history = [...history, {
                         role: "tool",
                         toolCallId: id,
@@ -427,9 +528,18 @@ export async function* runAgent(options) {
         if (visibleText)
             yield { type: "assistant_text", text: visibleText };
         const results = [];
-        for (const call of calls) {
+        for (let callIndex = 0; callIndex < calls.length; callIndex += 1) {
+            const call = calls[callIndex];
             if (signal?.aborted) {
                 stopReason = "aborted";
+                for (let abortedIndex = callIndex; abortedIndex < calls.length; abortedIndex += 1) {
+                    const abortedCall = calls[abortedIndex];
+                    const id = `tc_${++toolCallSeq}`;
+                    const output = "Cancelled before tool dispatch.";
+                    yield { type: "tool_call", id, call: abortedCall };
+                    yield { type: "tool_result", id, call: abortedCall, ok: false, output, code: "ABORTED", retryable: false };
+                    results.push({ call: abortedCall, ok: false, output });
+                }
                 break;
             }
             const fingerprint = toolCallFingerprint(call, cwd);
@@ -448,16 +558,26 @@ export async function* runAgent(options) {
             }
             const id = `tc_${++toolCallSeq}`;
             yield { type: "tool_call", id, call };
-            const result = await runAgentTool(call, cwd, { signal, turn: turn + 1, requestApproval: options.requestApproval });
+            const result = await runAgentTool(call, cwd, { signal, turn: turn + 1, requestApproval: options.requestApproval, sessionFile: options.sessionFile });
             const rawOutput = String(result.rawOutput ?? result.output ?? "");
-            if (typeof result.output === "string")
-                result.output = boundToolMessage(result.output);
-            results.push({ call, ok: Boolean(result.ok), output: String(result.output ?? ""), sideEffects: result.sideEffects });
+            let collection;
+            if (rawOutput.length > 30_000 && options.saveRawOutput) {
+                try {
+                    collection = options.saveRawOutput(rawOutput, Number(result.droppedChars ?? 0));
+                }
+                catch {
+                    collection = undefined;
+                }
+            }
+            const rawRef = collection?.rawRef;
+            const baseOutput = typeof result.output === "string" ? boundToolMessage(result.output) : String(result.output ?? "");
+            const outputWithRawRef = baseOutput + rawCollectionHint(collection);
+            results.push({ call, ok: Boolean(result.ok), output: outputWithRawRef, sideEffects: result.sideEffects });
             trackSideEffects(activeFiles, result.sideEffects);
             if (result.egress)
                 yield { type: "egress_denied", ...result.egress };
-            yield { type: "tool_result", id, call, ok: Boolean(result.ok), output: String(result.output ?? ""), ...toolResultMeta(result), ...(rawOutput.length > 30_000 ? { rawOutput } : {}) };
-            anchorChars += String(result.output ?? "").length;
+            yield { type: "tool_result", id, call, ok: Boolean(result.ok), output: outputWithRawRef, ...toolResultMeta(result), ...(rawOutput.length > 30_000 ? { rawOutput } : {}), ...(rawRef ? { rawRef } : {}), ...(collection ? { collection } : {}) };
+            anchorChars += outputWithRawRef.length;
         }
         if (results.length > 0)
             history = [...history, { role: "user", content: formatToolResults(results.map((item) => ({ ...item, call: redactDeep(item.call), output: redactSensitive(item.output).text }))) }];
@@ -474,6 +594,37 @@ export async function* runAgent(options) {
     }
     if (stopReason === "complete" && !naturalFinish)
         stopReason = "max_turns";
+    let maxStepsSummaryText = "";
+    if (stopReason === "max_turns" && options.maxStepsSummary && !signal?.aborted) {
+        const summaryRequest = {
+            role: "user",
+            content: "Maximum tool steps reached. Tools are disabled for this final turn. " +
+                "Provide a concise text summary of work completed, remaining work, and suggested next step.",
+        };
+        try {
+            const summaryStream = await runStream(provider, {
+                model,
+                messages: [...history, summaryRequest],
+                system: activeSystem,
+            }, options.apiKey, {
+                signal,
+                idleTimeoutMs: options.idleTimeoutMs,
+                maxRetries: 1,
+            });
+            const summaryText = stripToolCalls(summaryStream.text).trim();
+            if (summaryText) {
+                maxStepsSummaryText = summaryText;
+                lastVisible = summaryText;
+                yield { type: "assistant_raw", text: summaryStream.text };
+                yield { type: "assistant_text", text: summaryText };
+                if (summaryStream.usage)
+                    yield { type: "usage", usage: summaryStream.usage };
+            }
+        }
+        catch {
+            // The terminal max_turns event below remains the authoritative outcome.
+        }
+    }
     // A protocol error only rewrites the turn cap when the *last* turn still
     // failed. A single early bad argument followed by successful turns must
     // remain a normal max_turns/completed run.
@@ -498,7 +649,7 @@ export async function* runAgent(options) {
         finalText = lastVisible || errorMessage;
     }
     else if (stopReason === "max_turns") {
-        finalText = `Reached the maximum of ${maxTurns} agent tool turns. The work so far is kept in this session — send another message to keep going.`;
+        finalText = maxStepsSummaryText || `Reached the maximum of ${maxTurns} agent tool turns. The work so far is kept in this session �� send another message to keep going.`;
     }
     else {
         finalText = lastVisible;

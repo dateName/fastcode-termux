@@ -176,25 +176,32 @@ export function buildSummary(messages, config, options) {
         const seq = message.seq ? `[seq=${message.seq}] ` : "";
         if (message.role === "user") {
             if (content.startsWith("FastCode executed the requested local tools.")) {
-                for (const line of content.split(/\r?\n/)) {
-                    if (/error|failed|not found|denied|timed out/i.test(line))
-                        outcomes.push(clip(`${seq}${line}`, 240));
+                for (const block of legacyToolResultBlocks(content)) {
+                    const status = block.status;
+                    if (block.call && Object.keys(block.call).length > 0)
+                        actions.push(clip(`${seq}${describeCall(block.call)}`, 300));
+                    collectWriteFiles(block.call, files);
+                    if (status === "error") {
+                        const detail = firstSummaryLine(block.output);
+                        const tool = String(block.call?.tool ?? "tool");
+                        outcomes.push(clip(`${seq}${tool} failed${detail ? `: ${detail}` : ""}`, 240));
+                    }
                 }
             }
             else {
                 requests.push(clip(`${seq}${content}`, 300));
             }
-            collectFiles(content, files);
             continue;
         }
         if (message.role === "assistant") {
             const calls = parseToolCalls(content).calls;
-            for (const call of calls)
+            for (const call of calls) {
                 actions.push(clip(`${seq}${describeCall(call)}`, 300));
+                collectWriteFiles(call, files);
+            }
             const visible = stripToolCalls(content);
             if (visible)
                 notes.push(clip(`${seq}${visible}`, 300));
-            collectFiles(content, files);
             continue;
         }
         const lines = content.split(/\r?\n/);
@@ -202,7 +209,6 @@ export function buildSummary(messages, config, options) {
             if (/error|failed|not found|denied|timed out/i.test(line))
                 outcomes.push(clip(`${seq}${line}`, 240));
         }
-        collectFiles(content, files);
     }
     const fileList = Array.from(files);
     const sections = [
@@ -255,6 +261,53 @@ function describeCall(call) {
     if (typeof call.pattern === "string")
         return `${tool}: /${clip(call.pattern, 120)}/`;
     return tool;
+}
+const WRITE_TOOLS = new Set(["write_file", "append_file", "apply_patch", "replace_in_file", "copy_file", "move_path", "delete_file", "make_dir"]);
+function legacyToolResultBlocks(content) {
+    const header = "FastCode executed the requested local tools.";
+    const body = content.slice(content.indexOf(header) + header.length).trim();
+    const blocks = body.split(/\n\n(?=Tool result \d+ \()/);
+    const out = [];
+    for (const block of blocks) {
+        const statusMatch = block.match(/^Tool result \d+ \((ok|error)\)/);
+        if (!statusMatch)
+            continue;
+        const callMatch = block.match(/^call:\s*(\{.*\})$/m);
+        let call = {};
+        try {
+            call = callMatch ? JSON.parse(callMatch[1]) : {};
+        }
+        catch {
+            call = {};
+        }
+        const output = block.includes("output:") ? block.slice(block.indexOf("output:") + "output:".length) : "";
+        out.push({ status: statusMatch[1], call, output });
+    }
+    return out;
+}
+function firstSummaryLine(text) {
+    const line = String(text)
+        .split(/\r?\n/)
+        .map((entry) => entry.trim())
+        .find((entry) => entry && !/^```/.test(entry));
+    return line ? clip(line, 200) : "";
+}
+function collectWriteFiles(call, files) {
+    if (!call || typeof call !== "object")
+        return;
+    const tool = String(call.tool ?? "");
+    if (!WRITE_TOOLS.has(tool))
+        return;
+    for (const key of ["path", "from", "to"])
+        if (typeof call[key] === "string")
+            collectFiles(call[key], files);
+    if (tool === "apply_patch" && typeof call.patch === "string") {
+        for (const line of call.patch.split(/\r?\n/)) {
+            const match = line.match(/^\*\*\* (?:Add|Update|Delete) File:\s*(.+)$/);
+            if (match)
+                files.add(match[1].trim());
+        }
+    }
 }
 function collectFiles(text, files) {
     // The character class is bounded so the engine cannot backtrack from every

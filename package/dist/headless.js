@@ -17,7 +17,8 @@ import { buildSkillsPrompt } from "./skills/manager.js";
 import { loadConfig, resolveApiKey } from "./config/store.js";
 import { getProviderOrThrow } from "./providers/index.js";
 import { resumeSession } from "./session/projection.js";
-import { createSessionLog } from "./session/log.js";
+import { createSessionLog, loggingEnabled } from "./session/log.js";
+import { saveRawOutput } from "./session/raw-output.js";
 import { redactDeep, redactSensitive } from "./agent/policy/sensitive.js";
 import { discoverInstructions, formatInstructionPrompt } from "./session/instructions.js";
 import { cleanupProcesses } from "./lib/lifecycle.js";
@@ -235,6 +236,50 @@ export async function runHeadless(options) {
             protocol,
             tools: protocol === "native" ? toolSchemas() : undefined,
             requestApproval,
+            sessionFile: headlessSession?.file,
+            saveRawOutput: (content, dropped) => headlessSession
+                ? saveRawOutput(headlessSession.file, headlessSession.nextSeq(), content, dropped)
+                : undefined,
+            onRetry: (attempt) => {
+                appendHeadless({
+                    type: "retry",
+                    attempt: attempt.attempt,
+                    delayMs: attempt.delayMs,
+                    error: redactSensitive(attempt.error).text,
+                });
+                if (options.ui !== "json")
+                    process.stderr.write(`[fastcode] retry ${attempt.attempt} in ${attempt.delayMs}ms: ${redactSensitive(attempt.error).text}\n`);
+            },
+            onRepetition: (hit) => {
+                appendHeadless({
+                    type: "repetition",
+                    unitLength: hit.unitLength,
+                    repeats: hit.repeats,
+                    coveredChars: hit.coveredChars,
+                    mode: hit.mode,
+                    sample: redactSensitive(hit.unit).text,
+                });
+            },
+            beforeRequest: (request) => {
+                if (!headlessSession || !loggingEnabled())
+                    return { ok: true };
+                const before = headlessSession.count();
+                appendHeadless({
+                    type: "request_checkpoint",
+                    turn: request.turn,
+                    providerId: request.providerId,
+                    model: request.model,
+                    system: request.system ? redactSensitive(request.system).text : undefined,
+                    messages: redactDeep(request.messages),
+                    toolNames: request.toolNames,
+                });
+                if (headlessSession.count() === before && headlessSession.degraded())
+                    return { ok: false, error: headlessSession.lastError() ?? "session log write failed" };
+                const checkpoint = headlessSession.checkpoint?.();
+                return checkpoint && !checkpoint.ok
+                    ? { ok: false, error: checkpoint.error ?? "checkpoint failed" }
+                    : { ok: true };
+            },
             onProtocolFallback: (message) => {
                 rememberToolCapability(config.providerId, config.model, "pseudo");
                 if (options.ui === "json")
@@ -255,9 +300,11 @@ export async function runHeadless(options) {
             if (event.type === "tool_call")
                 appendHeadless({ type: "tool_call", id: event.id, tool: event.call.tool, args: event.call, native: Boolean(event.native) });
             if (event.type === "tool_result")
-                appendHeadless({ type: "tool_result", id: event.id, tool: event.call.tool, ok: event.ok, output: event.output, ...(event.rawOutput ? { rawOutput: event.rawOutput } : {}) });
+                appendHeadless({ type: "tool_result", id: event.id, tool: event.call.tool, ok: event.ok, output: event.output, ...(event.rawOutput ? { rawOutput: event.rawOutput } : {}), ...(event.rawRef ? { rawRef: event.rawRef } : {}), ...(event.collection ? { collection: event.collection } : {}) });
             if (event.type === "notice")
                 appendHeadless({ type: "notice", content: event.text });
+            if (event.type === "usage")
+                appendHeadless({ type: "usage", usage: event.usage, ...(event.envelope ? { envelope: event.envelope } : {}) });
             if (event.type === "egress_denied")
                 appendHeadless({ type: "egress_denied", outlet: event.outlet, target: event.target, rule: event.rule, mode: event.mode, wouldBlock: event.wouldBlock, code: event.code, reason: event.reason });
             if (event.type === "compaction") {
@@ -265,8 +312,15 @@ export async function runHeadless(options) {
                     headlessSummaries.add(event.summaryFile);
                 headlessCompaction = { source: event.source, summaryRef: event.summaryFile ?? null };
                 appendHeadless({ type: "compacted", source: event.source, summaryRef: event.summaryFile, reason: event.reason, beforeTokens: event.beforeTokens, afterTokens: event.afterTokens, droppedMessages: event.droppedMessages, keepMessages: event.keptMessages });
-                if (event.reason === "anchor")
-                    headlessSession?.checkpoint?.();
+                if (event.reason === "anchor") {
+                    const checkpoint = headlessSession?.checkpoint?.();
+                    if (checkpoint && !checkpoint.ok && checkpoint.error) {
+                        if (options.ui === "json")
+                            stream.emit({ event: "notice", text: `[checkpoint] failed: ${checkpoint.error}` });
+                        else
+                            process.stderr.write(`[fastcode] checkpoint failed: ${checkpoint.error}\n`);
+                    }
+                }
             }
             if (options.ui === "json") {
                 if (event.type === "checkpoint") {

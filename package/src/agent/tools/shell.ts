@@ -1,6 +1,7 @@
-import type { ShellExecResult } from "../shell-session.js";
+import type { ShellExecResult, ShellJobStatus } from "../shell-session.js";
 import { executeShellCommand, pollShellSession } from "../shell-session.js";
-import type { Tool } from "./types.js";
+import type { Tool, ToolErrorCode } from "./types.js";
+import { shellDefaultTimeoutMs } from "../guard-config.js";
 import { invalid, normalizeTimeoutMs, numberOption } from "./validate.js";
 
 export const shellTool: Tool = {
@@ -30,35 +31,57 @@ export const shellTool: Tool = {
         const result = await executeShellCommand(call.command, ctx.cwd, {
             signal: ctx.signal,
             turn: ctx.turn,
-            timeoutMs: normalizeTimeoutMs(call.timeoutMs),
+            timeoutMs: normalizeTimeoutMs(call.timeoutMs, shellDefaultTimeoutMs()),
         });
         return formatExec(result);
     },
 };
 
-function formatExec(result: ShellExecResult): { ok: boolean; output: string; droppedChars?: number } {
-    if (result.status !== "running") {
-        const status = `${result.status}${result.exitCode !== undefined && result.exitCode !== null ? ` (exit ${result.exitCode})` : ""}`;
-        const body = result.output && result.output.trim() ? result.output.trimEnd() : "";
-        const truncated = result.droppedChars ? `\n[truncated ${result.droppedChars} chars from retained output]` : "";
-        return { ok: result.ok, output: (body ? `${body}\n[${status}]` : `[${status}]`) + truncated, ...(result.droppedChars ? { droppedChars: result.droppedChars } : {}) };
-    }
-    const header = `[session ${result.sessionId}] running`;
-    const body = result.output ? "\n" + result.output : "";
+function shellStatusCode(status: ShellJobStatus): ToolErrorCode | undefined {
+    if (status === "pool_busy")
+        return "BUSY";
+    if (status === "timeout")
+        return "TIMEOUT";
+    if (status === "killed")
+        return "ABORTED";
+    if (status === "failed")
+        return "UNKNOWN";
+    return undefined;
+}
+
+function formatExec(result: ShellExecResult): { ok: boolean; output: string; code?: ToolErrorCode; droppedChars?: number } {
+    const body = result.output && result.output.trim() ? result.output.trimEnd() : "";
     const truncated = result.droppedChars ? `\n[truncated ${result.droppedChars} chars from retained output]` : "";
+    if (result.status !== "running") {
+        const code = shellStatusCode(result.status);
+        return {
+            ok: result.ok,
+            output: (body + truncated),
+            ...(code ? { code } : {}),
+            ...(result.droppedChars ? { droppedChars: result.droppedChars } : {}),
+        };
+    }
+    const header = `[session ${result.sessionId}]`;
+    const bodyWithHeader = body ? `${header}\n${body}` : header;
     return {
         ok: true,
-        output: `${header}${body}${truncated}\n\nPoll with: {"tool":"shell","session_id":"${result.sessionId}"}`,
+        output: `${bodyWithHeader}${truncated}\n\nPoll with: {"tool":"shell","session_id":"${result.sessionId}"}`,
         ...(result.droppedChars ? { droppedChars: result.droppedChars } : {}),
     };
 }
 
-function formatPoll(id: string, result: ShellExecResult): { ok: boolean; output: string; droppedChars?: number } {
+function formatPoll(id: string, result: ShellExecResult): { ok: boolean; output: string; code?: ToolErrorCode; droppedChars?: number } {
+    const code = shellStatusCode(result.status);
     const status = result.status === "running"
         ? `running (next poll ~${Math.round((result.nextPollMs ?? 1000) / 1000)}s)`
         : `${result.status}${result.exitCode !== undefined && result.exitCode !== null ? ` (exit ${result.exitCode})` : ""}`;
     const header = `[session ${id}] ${status}`;
     const body = result.output ? "\n" + result.output : result.status === "running" ? "\n(no new output)" : "";
     const truncated = result.droppedChars ? `\n[truncated ${result.droppedChars} chars from retained output]` : "";
-    return { ok: result.ok, output: header + body + truncated, ...(result.droppedChars ? { droppedChars: result.droppedChars } : {}) };
+    return {
+        ok: result.ok,
+        output: header + body + truncated,
+        ...(code ? { code } : {}),
+        ...(result.droppedChars ? { droppedChars: result.droppedChars } : {}),
+    };
 }

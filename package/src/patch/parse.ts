@@ -7,6 +7,7 @@ export interface PatchLine {
 
 export interface PatchHunk {
     lines: PatchLine[];
+    oldStart?: number;
 }
 
 export type PatchOp =
@@ -97,7 +98,8 @@ export function parsePatch(patch: string): ParseResult {
                     continue;
                 }
                 if (row.startsWith("@@")) {
-                    current = { lines: [] };
+                    const header = /^@@\s*-(\d+)/.exec(row);
+                    current = header ? { lines: [], oldStart: Number(header[1]) } : { lines: [] };
                     hunks.push(current);
                     i += 1;
                     continue;

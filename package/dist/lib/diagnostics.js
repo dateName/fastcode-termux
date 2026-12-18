@@ -22,12 +22,14 @@ import { findUnclosedSessions, fsyncMode, loggingEnabled, listSessions, sessionC
 import { isTrusted } from "../config/trust.js";
 import { DEFAULT_DENY_PATTERNS, loopExemptTools } from "../agent/guards.js";
 import { toolMessageLimit, toolOutputLimit } from "../agent/limits.js";
+import { DEFAULT_LOOP_DETECTION, loopDetectionFromEnv, shellDefaultTimeoutMs } from "../agent/guard-config.js";
+import { repetitionGuardOptionsFromEnv } from "../agent/repetition-guard.js";
 import { grepMaxBytes, readManyMaxBytes, readMaxBytes, readScanMaxBytes } from "../agent/tools/readers.js";
 import { atomicFile } from "./atomic-file.js";
 import { normalizeEgressConfig } from "../agent/policy/egress.js";
 import { compactionConfigFromEnv, heapExceeded } from "../agent/compaction.js";
-import { shellPoolStats } from "../agent/shell-session.js";
-import { resolveToolProtocol, runtimeToolCapability } from "../agent/protocol-mode.js";
+import { SHELL_OUTPUT_LIMIT, shellPoolStats } from "../agent/shell-session.js";
+import { persistedToolCapability, resolveToolProtocol, runtimeToolCapability } from "../agent/protocol-mode.js";
 import { MODEL_META_UPDATED, getModelMeta, modelMetaOverridePath, modelMetaSource } from "./model-meta.js";
 import { getLocale } from "../i18n/index.js";
 const NODE_REQUIRED = "18.17";
@@ -165,6 +167,7 @@ export function collectDiagnostics() {
         readScanMaxBytes: readScanMaxBytes(),
         readManyMaxBytes: readManyMaxBytes(),
         grepMaxBytes: grepMaxBytes(),
+        shellOutputLimit: SHELL_OUTPUT_LIMIT,
         egress: {
             enabled: egress.enabled,
             mode: egress.mode,
@@ -209,7 +212,12 @@ export function collectDiagnostics() {
         ])),
         toolProtocolMode: (process.env["FASTCODE_TOOL_PROTOCOL"] ?? "auto").trim().toLowerCase(),
         toolCapability: runtimeToolCapability(config.providerId, config.model) ?? "unknown",
+        persistedToolCapability: persistedToolCapability(config, config.providerId, config.model),
         loopExempt: Array.from(loopExemptTools()),
+        loopDetection: loopDetectionFromEnv(),
+        loopDetectionDefaults: DEFAULT_LOOP_DETECTION,
+        repetitionGuard: repetitionGuardOptionsFromEnv(),
+        shellTimeoutMs: shellDefaultTimeoutMs(),
         modelMetaFile: modelMetaOverridePath(),
         modelMeta: getModelMeta(config.providerId, config.model),
         modelMetaSource: modelMetaSource(config.providerId, config.model),
@@ -251,8 +259,9 @@ export function formatDiagnostics(info) {
             : `none in the latest session (${info.recentRepeatSession})`)
         : "no session log yet"));
     lines.push("  shell guard   " + info.shellDenyPatterns + " legacy soft patterns" + (info.allowDangerous ? "   [FASTCODE_ALLOW_DANGEROUS is ON]" : ""));
+    lines.push(`  guard config  loop window ${info.loopDetection.window} · read-only ${info.loopDetection.readOnlyThreshold} · side-effect ${info.loopDetection.sideEffectThreshold} · exempt ${info.loopDetection.exemptReadOnly ? "on" : "off"} · shell timeout ${info.shellTimeoutMs}ms · repetition ${info.repetitionGuard.mode} (${info.repetitionGuard.minRepeats}×/${info.repetitionGuard.minCoveredChars} chars)`);
     lines.push("  tool output   " + info.toolOutputLimit + " chars max (streaming cap) · " + info.toolMessageLimit + " chars per tool message");
-    lines.push(`  read limits   read ${info.readMaxBytes}B · scan ${info.readScanMaxBytes}B · read_many ${info.readManyMaxBytes}B · grep ${info.grepMaxBytes}B`);
+    lines.push(`  read limits   read ${info.readMaxBytes}B · scan ${info.readScanMaxBytes}B · read_many ${info.readManyMaxBytes}B · grep ${info.grepMaxBytes}B · shell ${info.shellOutputLimit}B`);
     lines.push(`  egress        ${info.egress.enabled ? "enforce" : "audit-only"} · mode ${info.egress.mode} · scan ${info.egress.maxScanBytes}B · paths ${info.egress.denyPaths} · globs ${info.egress.denyGlobs} · markers ${info.egress.denyContentMarkers}`);
     lines.push(`  budgets       ${info.tokenBudget > 0 ? "tokens ≤ " + info.tokenBudget : "token budget off"} · ${info.costBudgetUsd > 0 ? "$" + info.costBudgetUsd : "cost budget off"}`);
     lines.push(`  compaction    ${info.compactionEnabled ? "on" : "off"} · ${Math.round(info.compactionRatio * 100)}% · keep ${info.compactionKeepTurns} turns · summary ${info.compactionSummaryTokens} tok · anchor ${info.anchorChars} chars · heap ${info.compactionHeapUsedMb.toFixed(1)}/${info.compactionHeapMb}MB${info.compactionForced ? " [FORCED]" : ""}${info.serverCompactionAware ? " · server-aware" : ""}`);
@@ -261,7 +270,7 @@ export function formatDiagnostics(info) {
     lines.push(`  model meta    ctx ${info.modelMeta.contextWindow} · ~${info.modelMeta.charsPerToken} chars/token · ${info.modelMeta.supportsTools ? "tools" : "no tools"} · ${info.modelMetaFile}`);
     lines.push(`  model price   ${info.modelMeta.pricing ? `$${info.modelMeta.pricing.inputUsdPerM ?? 0}/$${info.modelMeta.pricing.outputUsdPerM ?? 0} per 1M tokens` : "pricing unknown"} · source ${info.modelMetaSource} · updated ${info.modelMetaUpdated}`);
     lines.push(`  sse timeout   ${info.requestIdleMs}ms request idle (config) · ${info.sseIdleMs}ms env fallback`);
-    lines.push(`  tool protocol ${info.toolProtocol} (${info.toolProtocolMode}) · runtime ${info.toolCapability}`);
+    lines.push(`  tool protocol ${info.toolProtocol} (${info.toolProtocolMode}) · runtime ${info.toolCapability}${info.persistedToolCapability ? ` · persisted ${info.persistedToolCapability} (ignored in auto)` : ""}`);
     lines.push(`  provider      ${info.providerId} · model ${info.model}`);
     lines.push(`  stdio backend ${info.stdioBackend}${info.stdioBackend === "configured" ? " (FASTCODE_STDIO_COMMAND)" : ""}`);
     lines.push(`  post-write    ${info.checkCommand === "off" ? "off" : `${info.checkCommand} (${info.checkTimeoutMs}ms)`}`);

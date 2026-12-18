@@ -31,7 +31,7 @@ export function toolSchemas(): ToolSchema[] {
         schema("apply_patch", "Apply a multi-file patch (*** Begin Patch ... *** End Patch).", {
             patch: { type: "string" },
         }, ["patch"]),
-        schema("copy_file", `Copy a file. ${CWD_NOTE}`, {
+        schema("copy_file", `Copy a single file (not a directory). ${CWD_NOTE}`, {
             from: { type: "string" },
             to: { type: "string" },
             overwrite: { type: "boolean", description: "Replace an existing target explicitly (default false)." },
@@ -46,7 +46,7 @@ export function toolSchemas(): ToolSchema[] {
             detail: { type: "boolean" },
         }),
         schema("make_dir", "Create a directory.", { path: { type: "string" } }, ["path"]),
-        schema("move_path", "Move/rename a path; refuses an existing target.", {
+        schema("move_path", "Move/rename a path; refuses an existing target and has no overwrite option.", {
             from: { type: "string" },
             to: { type: "string" },
         }, ["from", "to"]),
@@ -59,11 +59,11 @@ export function toolSchemas(): ToolSchema[] {
             context: { type: "number", minimum: 0, maximum: 10, description: "Context lines before/after each match." },
             maxResults: { type: "number", minimum: 1, maximum: 5000, description: "Stop after this many matching lines." },
         }, ["pattern"]),
-        schema("replace_in_file", "Replace exact text occurrences; expectedMatches makes the count explicit.", {
+        schema("replace_in_file", "Replace exact text occurrences; expectedMatches defaults to 1.", {
             path: { type: "string" },
             find: { type: "string" },
             replace: { type: "string" },
-            expectedMatches: { type: "number", minimum: 1, description: "Fail without writing unless this exact count is found." },
+            expectedMatches: { type: "number", minimum: 1, description: "Fail without writing unless this exact count is found; defaults to 1." },
         }, ["path", "find", "replace"]),
         schema("stat_path", "Show file metadata.", { path: { type: "string" } }, ["path"]),
     ];

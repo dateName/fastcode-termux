@@ -1,6 +1,6 @@
 # FastCode 架构说明
 
-> 版本：见 `package/package.json`（0.1.9-beta.4；tag `v0.1.9-beta.4`、GitHub prerelease 已发布；npm 未发布）
+> 版本：见 `package/package.json`（当前工作树 `0.1.9-beta.5`，未提交/未发布；上一版 tag `v0.1.9-beta.4`、GitHub prerelease 已发布；npm 未发布）
 > 适用：`package/src` 当前源码树与 `dist/cli.js` 构建产物
 > 维护：改模块、命令、环境变量或安全语义时同步本文件
 
@@ -113,7 +113,7 @@
   - `sessionHash`：源事实 sha256
   - `lastFactSeq`：覆盖的最高事实序号
 - `ProjectionFingerprint` 固定 4 字段：`toolCatalogHash` / `modelId` / `cwdDigest` / `compactionSource`；`sameFingerprint` 逐字段严格相等，旧 4 字段投影仍可匹配。
-- `session/projection.ts`：恢复先校验 manifest，再校验 fingerprint；事实晚于投影则重建；剪枝后只使用校验通过的投影；tool_call/tool_result 配对修复；`notice` 与 `egress_denied` 作为 system 消息保留（不会静默丢弃）。投影目标上限约 200KB、工具结果单条 8000 字符（保留头尾）；`toolCalls[].arguments` 已截断，`overBudget()` 对单条消息也生效，因此 200KB 是硬上限；`summaryRef` 已限制在 sessions 内且 ≤256KB。投影前把工具载荷折叠为“tool + target + ok/error + 关键错误”事实，裁剪时插入 `[projection] N earlier message(s) dropped …` 并保护 summary/compaction marker。
+- `session/projection.ts`：恢复先校验 manifest，再校验 fingerprint；事实晚于投影则重建；剪枝后只使用校验通过的投影；tool_call/tool_result 配对修复；`notice` 与 `egress_denied` 作为 system 消息保留（不会静默丢弃）。投影目标上限约 200KB、工具结果单条 8000 字符（保留头尾）；`toolCalls[].arguments` 已截断，`overBudget()` 对单条消息也生效，因此 200KB 是硬上限；`summaryRef` 已限制在 sessions 内且 ≤256KB。投影前把工具载荷折叠为“tool + target + ok/error + 关键错误”事实，裁剪时插入 `[projection] N earlier message(s) dropped …` 并保护 summary/compaction marker。`resumeSession` 返回 `RecoveryDecision`（version/action start|resume|restart/source/reason/projectionSchema/epoch/lastFactSeq/readbackVerified/rebuilt/warnings）；`writeProjection` 写后回读校验哈希。
 - 剪枝保留投影，删除原始 JSONL；旧格式/无 manifest 投影明确告警，不静默返回空会话；旧 JSONL 无新字段仍可 resume。
 - `session/instructions.ts`：从全局数据目录、项目根（`.git`/`package.json`）到 cwd 链发现 `AGENTS.md`/`FASTCODE.md`；按 global → project → local 顺序拼接到 system（在 agent block 之前），每文件 32KB（UTF-8 字节）、总量 96KB 上限；同名文件按近层覆盖远层；`/context` 显示来源。
 - `/revert <n>`：新增 `revert` fact 与 `factsAfterRevert`；按第 n 条 user 消息边界截断投影（删除该条及之后），JSONL 保持 append-only；`--files` 文件还原尚未实现。
@@ -133,7 +133,7 @@
 
 ## 8. Shell 与进程树
 
-- `agent/shell-session.ts`：两条执行路径，预算不共享。**resident**：POSIX 非交互命令，`sh -s` 池默认 2、`/threads` 可调至 128；池满时排队；每条命令包在子 shell 中（隔离 `export`/`umask`/`set -e`/`exit`）；含后台操作符时完成标记后回收该 resident。**one-shot**：Windows 或交互/REPL 判定命令，由 `FASTCODE_MAX_SPAWN_PER_TURN`（默认 8/轮，新建速率而非全局并发上限）限制，满额立即失败、不排队。每个 job 保留最近 **256KB** 输出窗口，再加上 runner 的单条 tool 消息硬上限。`shellPoolStats().active` 统计所有运行中 job，`pool/maxPool` 只统计 resident；跨 turn 未结束的 one-shot 仍占并发。详见 `CONFIGURATION.md` §后台 shell。
+- `agent/shell-session.ts`：两条执行路径，预算不共享。**resident**：POSIX 非交互命令，`sh -s` 池默认 2、`/threads` 可调至 128；池满时排队；每条命令包在子 shell 中（隔离 `export`/`umask`/`set -e`/`exit`）；含后台操作符时完成标记后回收该 resident。**one-shot**：Windows 或交互/REPL 判定命令，由 `FASTCODE_MAX_SPAWN_PER_TURN`（默认 8/轮，新建速率而非全局并发上限）限制，满额立即失败、不排队。每个 job 保留最近 **256KB** 输出窗口，再加上 runner 的单条 tool 消息硬上限。`shellPoolStats().active` 统计所有运行中 job，`pool/maxPool` 只统计 resident；跨 turn 未结束的 one-shot 仍占并发。**runner 当前顺序执行工具调用**；resident 槽位只用于复用/排队，不等于并行工具执行（真并行属于 53/N5 升级）。详见 `CONFIGURATION.md` §后台 shell。
 - 超时/取消统一 `lib/process-tree.ts` 的 `terminateProcessTree`：进程组 `SIGTERM` → grace → `SIGKILL`；ESRCH 视为已退出。`agent/process-tree.ts` 保留兼容 re-export，供 shell 会话与后端层复用。
 - 后台任务保留 timeout；转后台只解除前台 AbortSignal。
 - `setsid` 后代仍可能逃逸；不扫描 `ppid=1`，错误信息明确边界。
@@ -155,7 +155,8 @@
 - `src/cli-main.ts` 不再叫 `cli.ts`，避免 tsc 输出覆盖 `dist/cli.js` bundle。
 - esbuild 输出自包含 `dist/cli.js`；`highlight.js` 裁剪为常用语言子集；`bash-parser` 纯 JS。
 - 便携包必须包含 `bash-parser` 依赖闭包，否则真机 smoke 直接加载 dist 模块会失败。
-- 发布态已知缺口：`package.json.files` 不含 `scripts/`，`npm test` 指向 `../scripts/smoke-test.mjs`；发布前需纳入打包或改测试入口。PR/push 门禁已由 `.github/workflows/verify.yml` 提供（Node 24、`npm run check`、`verify:artifacts`、`verify-gate` 自检、构建后 `package/dist` 无 modified/untracked）。
+- 发布态已知缺口：`package.json.files` 不含 `scripts/`，`npm test` 指向 `../scripts/smoke-test.mjs`；发布前需纳入打包或改测试入口。PR/push 门禁已由 `.github/workflows/verify.yml` 提供（Node 24、`npm run check`、`verify:boundaries`、`verify:manifest`、`verify:artifacts`、`verify-gate` 自检、构建后 `package/dist` 无 modified/untracked）。
+- `scripts/check-boundaries.mjs` 只读扫描 `package/src/**/*.{ts,tsx}`：禁止 agent→UI/app、config/session→app/UI、kernel(agent/session/config)→provider transport；相对 import 必须可解析，外部包必须在 `package/package.json` dependencies/devDependencies 白名单内。`scripts/test-manifest.mjs` 校验测试清单 schema/结果治理（未知 key、skip reason、严格 expected-failure、无匹配 skip）。`scripts/check-build-graph.mjs` 校验 package.json/package-lock 漂移、runtime import 必须声明在 dependencies、入口源/构建脚本/打包 files 一致性。`scripts/eval-runtime.mjs` 提供独立评测运行器（manifest 任务发现、oracle、重复执行、stdout/stderr artifact、失败样本、指标聚合），不依赖 UI/外部评测框架。
 - 当前正式版版本见 `package/package.json`（基于 0.1.8-beta.4 + 2026-11-21 批次 + yq 第二轮修复）；已构建、提交并发布；`release/`、npm `latest` 与 GitHub Release 为当前正式版，`beta` 仍为 0.1.8-beta.4。
 - 发布须有用户明确授权；不得把未发布改动写成已发布。
 
@@ -188,9 +189,11 @@ git diff --check
 
 改 `src` 后必须重新 build 并提交新的 `dist`；仓库内文档以本文件、`MODULES.md`、`CONFIGURATION.md` 与两份 README 为准。离线开发文档归档在 `config/kai`，不上传。
 
+> R 预留槽位（插件运行时、多端/生成式 UI、远程/MCP/多 agent、长时租约等）仅文档/接口预留，默认关闭且不新增运行时依赖；清单见 `docs/RESERVED_SLOTS.md`。
+
 ## 13. 对外 SDK 契约（M1 起）
 
-- 契约类型在 `src/public/types.ts` 定义：`TaskStatus` / `RunError` / `RunConfig` / `RunOptions` / `TaskHandle` / `RunResult`；`onEvent` 引用现有 `AgentEvent`，不改事件闭集。
+- 契约类型在 `src/public/types.ts` 定义：`TaskStatus` / `RunError` / `RunConfig` / `RunOptions` / `TaskHandle` / `RunResult`，以及 `0.1.9-beta.5` 新增的 `Agent` / `Session` / `Connection`；`TaskHandle` 暴露 `agent` / `session` / `connection` 三个独立视图；`onEvent` 引用现有 `AgentEvent`，不改事件闭集。
 - 错误/状态映射在 `src/runtime/error-map.ts`：`AgentErrorKind` / `AgentStopReason` 全分支映射为公开 `RunError` / `TaskStatus`，新增分支触发编译期穷尽检查（`Record` + `assertNever`）。
 - M2 已落地 `runTask()` / `TaskHandle` 封装（`src/runtime/task.ts`）：同步校验、事件 pump、wait/stop、`logPath`/`sessionId`、事实落盘。
 - M3 已落地库入口与发布面：`src/lib.ts`、`package.json` 的 `exports`（`.` + `./types`）、`dist/lib.js` / `dist/lib.d.ts` / `dist/public/types.d.ts`；`./runtime` 子路径不提供。
@@ -198,3 +201,13 @@ git diff --check
 - H1a-1 已落地 `runTask` 子进程 hook host（`src/hooks/hook-host-runner.ts` + `dispatch.ts`）：lazy start、NDJSON、env allowlist、软/硬超时、崩溃不杀 run；H1b/H1c 已把同一 host 接到 `headless`/TUI（CLI `FASTCODE_HOOKS=1`，默认关）；H1a-2 已实现 TUI warm host + `name:mtimeMs:size` 签名，未变复用、变化重启；headless/SDK 仍按 run 停止。
 - H2（2026-11-27）：`logPath` 固定 `<FASTCODE_HOME>/sessions/<id>.jsonl`；`logs/` 只放调试，`state/` 预留且不创建；SDK/CONFIG 文档 + smoke 断言。
 - H3（2026-11-27）：执行引擎 = `runAgent`；编排/视图 = `runTask`/`TaskHandle`；CLI/TUI/headless = 消费者；未来 mode 必须做配置/工作流定义，不得向 `runAgent` 增加 mode 分支；评审规则见 `CONTRIBUTING.md`。
+
+## 14. 0.1.9-beta.5 工作树增量（2026-12-18，未发布）
+
+- **每请求边界**：`runner` 在调用 `runStream` 前执行 `beforeRequest` request_checkpoint（app/headless/runtime 写 durable `request_checkpoint` + checkpoint/fsync，失败不发请求）；prompt 装配校验（`prompt-assembly.ts`）在发送前拒绝未解析 `{{var}}`/重复/超限；模型请求 envelope 由 `token-pressure.ts` 稳定哈希并附着 usage fact。
+- **重试/取消**：`runStream` 默认单次尝试（仅显式有界 `maxRetries` 重试）；`retry` fact 在 backoff 前写入 durable log；取消在工具派发前产生规范 `code=ABORTED` 的 `tool_result` 并配对 history；`maxStepsSummary` 可追加一次无工具文本总结且保持 `max_turns`。
+- **流式防护**：`repetition-guard.ts` 有界重复检测（warn 默认只诊断/不截断，stop 显式止损，env 阈值可配）；`replay-guard.ts` 长间隔重放暂存/确认/keepalive；`stream-events.ts` 只在 `turn-end=tool-calls` 冻结 delta 工具调用，partial arguments 不执行。
+- **wire/附件/上下文**：`wire-messages.ts` 是 provider 边界唯一转换/校验（剥离内部字段；非法消息/附件不触发 fetch；当前文本 provider 拒绝附件为 `UNSUPPORTED_ATTACHMENT`）；`context-refs.ts` 仅输出显式 metadata、不自动读取文件；resume 历史带 `untrustedContext` 固定警告。
+- **恢复/会话**：`RecoveryDecision` + `recovery-diff.ts` 工件漂移矩阵 + `recovery-validation.ts` + `project-checkpoint.ts`；恢复 plan cursor 绑定工件校验；stale tool 以 `INTERRUPTED/doNotRetry` 结算；facts 为唯一证据源（删除 projection 可重建）；`ownership.ts` 与 `step-ledger.ts` 分别提供 owner 隔离与逻辑步骤幂等。
+- **事件/观测**：`EventStream` 增容量/编码错误帧、v1 conformance（`parseEventFrame`）、clone/tags/seq 辅助；out-of-range 版本明确失败；event feed 消费不再静默丢帧。
+- **工程门禁**：`check-boundaries` / `test-manifest` / `check-build-graph` / `eval-runtime`（含 `--session-log`）/ `check-schema-drift` 纳入 `npm run check` 与 CI；`docs/RESERVED_SLOTS.md` 登记 R 槽位（仅文档/接口预留，默认关闭）。

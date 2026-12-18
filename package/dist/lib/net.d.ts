@@ -20,7 +20,7 @@ export interface RetryStreamOptions {
     backoffMs?: number[];
     retryOn?: (error: Error) => boolean;
     signal?: AbortSignal;
-    onRetry?: (error: Error, attempt: number) => void;
+    onRetry?: (error: Error, attempt: number, delayMs: number) => void;
     onReset?: () => void;
 }
 export interface StreamChunk extends ChatChunk {

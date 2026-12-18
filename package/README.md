@@ -409,7 +409,7 @@ These run in the TUI without sending a model request:
 | `/goal [text\|off]` | Show, set or clear the session goal |
 | `/worktree` | list / create / diff / apply / remove git worktrees |
 | `/jobs` / `/attach [id]` / `/kill [id]` | Background shell sessions; omit id to pick |
-| `/threads [1-128]` (`/pool`) | Show current value and prefill `/threads `; set resident shell concurrency (default 2, max 128) |
+| `/threads [1-128]` (`/pool`) | Show current value and prefill `/threads `; set resident shell pool slots (default 2, max 128; tool calls execute serially) |
 | `/expand [id]` | Toggle full/collapsed future tool output; with `<id>`, reprint that stored tool result and diff |
 | `/edit` | Edit the prompt in `$EDITOR` (works around Ink IME bugs) |
 | `/bg` | Explain background shell behaviour |

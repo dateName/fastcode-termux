@@ -1,6 +1,6 @@
 # FastCode SDK
 
-> 状态：**v1 契约（草稿）**；`0.1.9-beta.4`；tag `v0.1.9-beta.4`、GitHub prerelease 已发布；npm 未发布。
+> 状态：**v1 契约（草稿）**；当前工作树 `0.1.9-beta.5`（未发布）；上一版 tag `v0.1.9-beta.4`、GitHub prerelease 已发布；npm 未发布。
 > 范围：单任务、进程内、Node import。
 > 本文件是 SDK 契约的**唯一定义处**；其他文档只链接本文，不复制字段。
 > 验证基线（smoke / security / bundle）以仓库 `AGENTS.md` 为准，本文不重复计数。
@@ -76,11 +76,31 @@ interface RunOptions {
 ### TaskHandle
 
 ```ts
+interface Agent {
+    taskId: string;
+    providerId: string;
+    model: string;
+}
+
+interface Session {
+    sessionId: string;
+    logPath: string;
+}
+
+interface Connection {
+    providerId: string;
+    transport: "http" | "stdio";
+}
+
 interface TaskHandle {
     taskId: string;
     logPath: string;
+    agent: Agent;
+    session: Session;
+    connection: Connection;
     wait(): Promise<RunResult>;
     stop(): Promise<void>;
+    dispose(): Promise<void>;
 }
 ```
 

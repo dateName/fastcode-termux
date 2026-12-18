@@ -73,6 +73,7 @@ export interface ToolCtx {
     turn?: number;
     requestApproval?: ApprovalResolver;
     catalogHash?: string;
+    sessionFile?: string;
 }
 export type Prepared = {
     ok: true;

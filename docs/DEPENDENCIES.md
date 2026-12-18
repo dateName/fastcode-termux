@@ -1,7 +1,7 @@
 # 依赖与插件说明
 
 > 对象：`package/package.json`、`package/src`、`plugins/` 与 portable bundle
-> 核验日期：2026-11-26
+> 核验日期：2026-12-18（0.1.9-beta.5 工作树：未新增运行时依赖；`highlight.js` 已提升为直接依赖）
 > 说明：本文件只记录依赖/插件的用途与边界；版本以 `package/package.json` 为准。
 >
 > **H1 hooks**：只使用 Node 内置 `child_process` / `readline` / `fs`，不新增运行时依赖；hook 子进程 env 走 `buildChildEnv()` allowlist。H2/H3 不改变依赖面。
@@ -29,6 +29,7 @@
 | `chalk` | 终端颜色 | 直接使用 |
 | `bash-parser` | shell AST 二次判断 | 直接使用；只升级 Hard Block，不替代 guards |
 | `cli-highlight` | 代码高亮 | 由 `marked-terminal` 间接使用 |
+| `highlight.js` | 代码高亮语言注册表 | `lib/highlight-subset.ts` 直接使用；已补为直接依赖 |
 | `boxen` | 终端框线 | 当前 `src` 无直接 import；由 UI/依赖间接使用或保留 |
 | `figures` | 终端符号 | 当前 `src` 无直接 import |
 | `gradient-string` | 渐变字符串 | 当前 `src` 无直接 import；主题梯度由 `ink-gradient` 渲染 |

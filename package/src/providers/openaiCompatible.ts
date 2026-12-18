@@ -5,6 +5,7 @@ import { IncompleteStreamError } from "../lib/net.js";
 import { finalizeToolCalls, mergeToolCallDelta, type ToolCallAccumulator } from "../lib/native-tools.js";
 import { estimateCostUsd, getModelMeta } from "../lib/model-meta.js";
 import { buildHeaders, buildRequestUrl, type RequestSpec } from "./spec.js";
+import { requireWireMessages } from "../agent/wire-messages.js";
 
 export interface ModelInfo {
     id: string;
@@ -54,10 +55,11 @@ export function toRequestSpec(opts: StreamOptions): RequestSpec {
 }
 /** Build a chat-completions body in the classic or the newer (compat) dialect. */
 function buildBody(req: any, compat: boolean, opts: StreamOptions, includeReasoning = true) {
+    const wireMessages = requireWireMessages(req.messages ?? [], { provider: "openai-compatible" });
     const messages = [];
     if (req.system)
         messages.push({ role: "system", content: req.system });
-    for (const m of req.messages) {
+    for (const m of wireMessages) {
         if (m.role === "tool") {
             messages.push({ role: "tool", tool_call_id: m.toolCallId, content: m.content });
             continue;

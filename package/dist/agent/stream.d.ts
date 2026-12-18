@@ -10,12 +10,21 @@
  *     from a normal finish.
  */
 import type { ChatChunk, ChatRequest, Provider } from "../types.js";
+import { type ReplayGuardOptions } from "./replay-guard.js";
+export interface RetryAttempt {
+    attempt: number;
+    delayMs: number;
+    error: string;
+}
 export interface RunStreamOptions {
     signal?: AbortSignal;
     idleTimeoutMs?: number;
     maxRetries?: number;
     onDelta?: (delta: string, text: string) => void;
     onReset?: () => void;
+    onRetry?: (attempt: RetryAttempt) => void;
+    replayGuard?: Partial<ReplayGuardOptions> | false;
+    onReplayKeepalive?: () => void;
     clientRequestId?: string;
     retryBackoffMs?: number[];
 }
@@ -29,5 +38,6 @@ export interface RunStreamResult {
     warnings?: string[];
     incomplete: boolean;
     retried: number;
+    retryEvents?: RetryAttempt[];
 }
 export declare function runStream(provider: Provider, req: ChatRequest, apiKey: string | undefined, options?: RunStreamOptions): Promise<RunStreamResult>;

@@ -17,4 +17,5 @@ export declare function runAgentTool(call: ToolCall, cwd?: string, options?: {
     signal?: AbortSignal;
     turn?: number;
     requestApproval?: import("./approval.js").ApprovalResolver;
+    sessionFile?: string;
 }): Promise<ToolResult>;

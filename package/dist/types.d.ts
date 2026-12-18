@@ -20,6 +20,11 @@ export interface ToolSchema {
         parameters: Record<string, any>;
     };
 }
+export interface ChatAttachment {
+    path?: string;
+    uri?: string;
+    mediaType: string;
+}
 export interface ChatMessage {
     role: Role;
     content: string;
@@ -30,6 +35,7 @@ export interface ChatMessage {
     /** Structured interruption marker for repaired/unknown tool results. */
     code?: "INTERRUPTED";
     doNotRetry?: boolean;
+    attachments?: ChatAttachment[];
 }
 export interface ChatRequest {
     model: string;

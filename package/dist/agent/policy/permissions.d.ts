@@ -4,6 +4,7 @@ export interface ShellPermissionRules {
 }
 export interface PermissionPolicy {
     shell?: ShellPermissionRules;
+    warnings?: string[];
 }
 export type ShellPermissionDecision = "allow" | "deny" | "none";
 /** Global config + trusted project/local .fastcode permission layers. */

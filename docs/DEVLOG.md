@@ -1,7 +1,7 @@
 # 开发日志（DEVLOG）
 
 > 项目：fastcode-termux（`dateName/fastcode-termux`）
-> 当前开发线：**0.1.9-beta.4 工作树**（GitHub prerelease/tag 仍为 `v0.1.9-beta.3`；基于 0.1.8 + P4–P9 harness；npm `latest` 仍为 0.1.8，`beta` 见 npm）；历史条目中的 0.1.9-beta.3 / 0.1.6-beta / 0.1.8-beta.0 / 0.1.8-beta.1 / 0.1.8-beta.2 / 0.1.8-beta.3 / 0.1.8-beta.4 保持不变
+> 当前开发线：**0.1.9-beta.5 工作树**（未提交/未发布；上一版 GitHub prerelease/tag 为 `v0.1.9-beta.4`；基于 0.1.8 + P4–P9 harness；npm `latest` 仍为 0.1.8，`beta` 见 npm）；历史条目中的 0.1.9-beta.4 / 0.1.9-beta.3 / 0.1.6-beta / 0.1.8-beta.0 / 0.1.8-beta.1 / 0.1.8-beta.2 / 0.1.8-beta.3 / 0.1.8-beta.4 保持不变
 > 基线提交：`43c8835`（0.1.6 交接基线）
 > 本轮工程改造：`630eae3`、`0bedcb5`、`05f833d`、`1e746cc`（2026-10-23）
 > 适用平台：Termux / Android、Linux、macOS、Windows
@@ -1056,3 +1056,14 @@ node scripts/verify-artifacts.mjs # 5 guard markers in cli.js + guards.js, bundl
 - **CI**：verify 增加 Ubuntu/Windows matrix、artifact self-test、packed-install；新增 published-install-smoke workflow；本地 packed-install PASS。
 - **验证**：CLI 36/36；smoke 568/568；hook 13/13；security 25/25；bundle 2,276,925；verify:artifacts PASS。
 - **未做**：rawRef 模型侧路径；worktree 未 commit。
+
+## 2026-12-18 · 0.1.9-beta.5 工作树（52 修复 + REQ-YQ 01–103 登记）
+
+- **版本**：`package.json`/`package-lock.json` 升至 `0.1.9-beta.5`（未提交/未发布）；上一版 tag/GitHub prerelease 仍为 `v0.1.9-beta.4`。
+- **52 bug 修复**：projection notice/pairing/schema、B04/B05 walker、B06 summary、B07 replace 默认 1、B08 shell `code` 轴、B09 patch 回滚、B10 doctor、B12/B13/B15 读取/检索截断、B14 多命令 fail-closed、B18 hunk、B19 sessions latest、B20 auth v1、B21 空导出、B22 help、B23 doctor、B25 rawRef 回读；B24 暂缓；B11 待 PTY 复验。
+- **恢复/会话**：新增 `RecoveryDecision`、`recovery-diff`、`recovery-validation`、`project-checkpoint`、`context-refs`、`ownership`、`step-ledger`；加入 plan cursor、artifact drift validation、cache-ahead rebuild、untrusted resume warning、facts 重建、stale tool settle、maxStepsSummary。
+- **流式/边界**：runStream 默认单次、durable retry fact、beforeRequest request_checkpoint、aborted tool result、repetition/replay guard、partial tool-call 防执行、cache policy、prompt assembly/send validation、wire message/attachment validation、token pressure envelope reuse、event clone/tags/seq/version conformance、event-feed overflow/encoding frames。
+- **工程/文档**：新增 boundaries/manifest/build-graph/eval-runtime/schema-drift 门禁并纳入 `npm run check`；新增 `docs/THREAT_MODEL.md`、`docs/RESERVED_SLOTS.md`；`54_拆分` REQ-YQ 01–103 全量登记；R 槽位仅文档/接口预留。
+- **验证**：`npm run check` PASS；Windows smoke **651/651**、CLI **38/38**、hook **13/13**、security **25/25**、schema drift PASS；Termux（2026-12-19，Node v24.23.0）smoke **672/672**、security **26/26**、`--version`=`0.1.9-beta.5`、live provider 单轮 OK；bundle **2,308,833**；Linux/POSIX 未另跑。
+- **Termux 发现并修复**：`lib/atomic-file.ts` 临时文件写入后显式 `chmod` 目标 mode，避免 umask 077 下 patch 0755→0700；#51 通过。
+- **回滚/边界**：未提交；不发布 beta.5，不改上游 npm/tag；R 槽位不引入运行时依赖。

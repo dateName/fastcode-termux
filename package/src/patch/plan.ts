@@ -201,7 +201,8 @@ type ApplyHunksResult = { ok: true; content: string } | { ok: false; output: str
 export function applyHunks(oldContent: string, hunks: PatchHunk[]): ApplyHunksResult {
     const lines = oldContent.split(/\r?\n/);
     let changed = false;
-    for (const hunk of hunks) {
+    for (let hunkIndex = 0; hunkIndex < hunks.length; hunkIndex += 1) {
+        const hunk = hunks[hunkIndex];
         const needle = hunk.lines.filter((line) => line.type !== "+").map((line) => line.text);
         const replacement = hunk.lines.filter((line) => line.type !== "-").map((line) => line.text);
         if (needle.length === 0) {
@@ -210,7 +211,7 @@ export function applyHunks(oldContent: string, hunks: PatchHunk[]): ApplyHunksRe
             changed = true;
             continue;
         }
-        const verdict = findHunk(lines, needle);
+        const verdict = findHunk(lines, needle, hunkIndex + 1, hunk.oldStart);
         if (verdict.ok === false)
             return verdict;
         lines.splice(verdict.index, needle.length, ...replacement);
@@ -221,7 +222,8 @@ export function applyHunks(oldContent: string, hunks: PatchHunk[]): ApplyHunksRe
     return { ok: true, content: lines.join("\n") };
 }
 
-function findHunk(lines: string[], needle: string[]): { ok: true; index: number } | { ok: false; output: string } {
+function findHunk(lines: string[], needle: string[], hunkNumber = 1, oldStart?: number): { ok: true; index: number } | { ok: false; output: string } {
+    const where = oldStart !== undefined ? `hunk ${hunkNumber} near old line ${oldStart}` : `hunk ${hunkNumber}`;
     for (let level = 0; level < 3; level += 1) {
         const matches = matchAll(lines, needle, level);
         if (matches.length === 0)
@@ -229,12 +231,12 @@ function findHunk(lines: string[], needle: string[]): { ok: true; index: number 
         if (matches.length > 1) {
             return {
                 ok: false,
-                output: `ambiguous patch context (${matches.length} candidates at lines ${matches.map((index) => index + 1).join(", ")}); add surrounding context`,
+                output: `${where}: ambiguous patch context (${matches.length} candidates at lines ${matches.map((index) => index + 1).join(", ")}); add surrounding context`,
             };
         }
         return { ok: true, index: matches[0] };
     }
-    return { ok: false, output: `patch context not found: ${JSON.stringify(needle.slice(0, 4))}` };
+    return { ok: false, output: `${where}: patch context not found: ${JSON.stringify(needle.slice(0, 4))}` };
 }
 
 function matchAll(lines: string[], needle: string[], level: number): number[] {

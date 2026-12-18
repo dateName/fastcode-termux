@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "smoke",
+      "command": "node ../scripts/smoke-test.mjs",
+      "required": true
+    },
+    {
+      "id": "hook-tests",
+      "command": "node --test ../scripts/hook-tests.test.mjs",
+      "required": true
+    },
+    {
+      "id": "cli-tests",
+      "command": "node --test ../scripts/cli-tests.test.mjs",
+      "required": true
+    },
+    {
+      "id": "security",
+      "command": "npm run security",
+      "required": true
+    },
+    {
+      "id": "verify-artifacts",
+      "command": "npm run verify:artifacts",
+      "required": true
+    },
+    {
+      "id": "verify-gate",
+      "command": "node ../scripts/verify-gate.mjs --self-test",
+      "required": true
+    },
+    {
+      "id": "packed-install",
+      "command": "npm run smoke:packed-install",
+      "required": true
+    },
+    {
+      "id": "boundaries",
+      "command": "node ../scripts/check-boundaries.mjs --self-test",
+      "required": true
+    },
+    {
+      "id": "build-graph",
+      "command": "node ../scripts/check-build-graph.mjs --self-test",
+      "required": true
+    },
+    {
+      "id": "eval-runtime",
+      "command": "node ../scripts/eval-runtime.mjs --self-test",
+      "required": true
+    }
+  ]
+}

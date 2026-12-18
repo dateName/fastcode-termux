@@ -75,6 +75,7 @@ function matches(lower, pattern) {
  * Decide whether a shell command may run.
  * Returns { allow: true } or { allow: false, output: explanation }.
  */
+/** Multi-command/pipeline scripts are fail-closed as a whole: any hard-block segment prevents all execution. */
 export function evaluateShellCommand(command, options: ShellGuardOptions = {}): ShellGuardVerdict {
     const cmd = String(command ?? "").trim();
     const destructive = classifyDestructiveCommand(cmd);

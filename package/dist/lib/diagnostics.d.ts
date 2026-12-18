@@ -50,6 +50,7 @@ export declare function collectDiagnostics(): {
     readScanMaxBytes: number;
     readManyMaxBytes: number;
     grepMaxBytes: number;
+    shellOutputLimit: number;
     egress: {
         enabled: boolean;
         mode: import("../agent/policy/defaults.js").EgressMode;
@@ -91,7 +92,12 @@ export declare function collectDiagnostics(): {
     atomicBackups: string[];
     toolProtocolMode: string;
     toolCapability: string;
+    persistedToolCapability: import("../agent/protocol-mode.js").ToolCapability;
     loopExempt: string[];
+    loopDetection: import("../agent/guard-config.js").LoopDetectionConfig;
+    loopDetectionDefaults: import("../agent/guard-config.js").LoopDetectionConfig;
+    repetitionGuard: import("../agent/repetition-guard.js").RepetitionGuardOptions;
+    shellTimeoutMs: number;
     modelMetaFile: string;
     modelMeta: import("./model-meta.js").ModelMeta;
     modelMetaSource: "override" | "built-in" | "default";

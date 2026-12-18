@@ -1,6 +1,6 @@
 # 错误语义与退出码
 
-> 状态：0.1.9-beta.4（GitHub prerelease 已发布；工具层 2026-12-11）。本文是失败路径的权威说明；工具/守卫/审批细节仍以 `ARCHITECTURE.md`、`CONFIGURATION.md` 为准。
+> 状态：当前工作树 0.1.9-beta.5（未发布；上一版 0.1.9-beta.4 GitHub prerelease 已发布；工具层 2026-12-11）。本文是失败路径的权威说明；工具/守卫/审批细节仍以 `ARCHITECTURE.md`、`CONFIGURATION.md` 为准。
 
 ## 1. 原则
 
@@ -41,7 +41,8 @@
 - registry 在 `prepare()` 前按 `tool-schemas.ts` 校验：未知键、缺失 required、标量/数组类型、min/max 不通过，或工具缺少 schema → `tool_result{ok:false, code:"INVALID_ARGS"}`，工具不执行。
 - 错误码元数据单一源：`agent/tools/error-codes.ts`；errno 映射为 `ENOENT/EACCES/EEXIST/ENOTDIR/EISDIR/EXDEV` + `IO_FAILED(EIO)`、`STORAGE_FULL(ENOSPC/EDQUOT)`、`BUSY(EBUSY)`、`TIMEOUT(ETIMEDOUT)`、`UNAVAILABLE(EAGAIN/EMFILE/ENFILE/ENOMEM)`。
 - registry 统一经 `normalizeToolResult` 收口：失败结果缺 code 时补 `UNKNOWN`，`retryable` 由码表派生（`BUSY/TIMEOUT/UNAVAILABLE=true`，其余当前为 false）；工具失败仍不改变进程退出码。
-- 成功/失败的工具执行结果可带 `elapsedMs`；`write_file`/`append_file`/`replace_in_file`/`copy_file` 返回 `receipt{path,bytes,hash8}`，`apply_patch` 返回 `receipts[]`；shell 保留窗口截断返回 `droppedChars` 并写标记；`rawRef` 模型侧路径尚未实现。
+- 成功/失败的工具执行结果可带 `elapsedMs`；`write_file`/`append_file`/`replace_in_file`/`copy_file` 返回 `receipt{path,bytes,hash8}`，`apply_patch` 返回 `receipts[]`；shell 保留窗口截断返回 `droppedChars` 并写标记；>30K 输出由 runner 保存 raw 后附 `rawRef`/`raw://` 提示，`read_file` 经受控 `raw://` 入口只读当前会话自己的输出。
+- shell 状态不新增 `status` 字段：`formatExec` 把池忙/超时/中止/失败映射到现有 `code`（`BUSY`/`TIMEOUT`/`ABORTED`/`UNKNOWN`），output 不再拼 `[done (exit N)]`/`[timeout]`；`retryable` 仍由 `TOOL_ERROR_META` 标注且不自动重试。
 
 ## 3. headless 信号
 
@@ -98,3 +99,13 @@
 - **hook 内失败**：throw / load error / 软 1500ms / 硬 3000ms 只写 stderr（或 host stderr 转发），**不改变** `RunResult.status`、`stopReason` 或退出码。
 - **非审批通道**：hook 返回 `block`/错误不会阻止工具执行，不能替代审批；工具结果不被 hook 修改。
 - **收尾**：`on-run-complete` 在 wait/退出前等待 pending；硬超时 SIGKILL host 后 run 继续；headless/TUI 与 `runTask` 同一语义。
+
+## 9. 0.1.9-beta.5 工作树增量
+
+- **发送前校验**：system prompt 装配/校验失败（未解析 `{{var}}`、重复 section、NUL、超限）在 provider dispatch 前返回 `protocol_error`；`wire-messages` 非法消息/附件在 fetch 前拒绝（`UNSUPPORTED_ATTACHMENT` 等）。
+- **请求检查点**：`beforeRequest` 写 `request_checkpoint`/checkpoint 失败时以 `stream_error` 终止且不调用 provider/工具。
+- **取消**：工具派发前 abort 产出配对 history 的规范 `tool_result{ok:false,code:"ABORTED"}`；shell 取消/超时仍映射 `ABORTED`/`TIMEOUT`。
+- **重复/重放**：重复输出 guard 默认 `warn` 只产生 notice/repetition fact 不截断；`stop` 模式以 `loop_detected` 终止；replay guard 仅抑制确认前重放前缀，不污染最终文本/history。
+- **重试**：`runStream` 直接调用默认单次；runner 仅在显式有界 `maxRetries` 内重试，重试 attempt/delay/error 在 backoff 前写 durable `retry` fact；非有限重试数不循环。
+- **max steps**：`RunOptions.maxStepsSummary` 开启时追加一次无工具文本总结，但终态保持 `max_turns`/exit 2；默认关闭。
+- **事件 feed**：overflow/encoding 发明确 error frame 并返回 false；不支持版本/坏 JSON 由 `parseEventFrame` 明确拒绝；恢复历史带 `untrustedContext` 固定警告但不改变错误码。

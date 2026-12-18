@@ -26,6 +26,11 @@ export function rememberToolCapability(providerId, model, capability) {
 export function runtimeToolCapability(providerId, model) {
     return runtimeCapabilities.get(toolCapabilityKey(providerId, model));
 }
+/** Display-only view of persisted capability; resolveToolProtocol ignores it. */
+export function persistedToolCapability(config, providerId, model) {
+    const value = config?.capabilities?.toolCalling?.[toolCapabilityKey(providerId, model)];
+    return value === "native" || value === "pseudo" ? value : undefined;
+}
 export function resolveToolProtocol(config, providerId, model, env = process.env) {
     const mode = String(env["FASTCODE_TOOL_PROTOCOL"] ?? "auto").trim().toLowerCase();
     if (mode === "legacy")

@@ -24,8 +24,8 @@ export const replaceInFileTool = {
             requiredString(call, "replace");
             if (!find)
                 return invalid("find must not be empty");
-            const expected = optionalNumber(call, "expectedMatches");
-            if (expected !== undefined && (expected < 1 || !Number.isInteger(expected)))
+            const expected = optionalNumber(call, "expectedMatches") ?? 1;
+            if (expected < 1 || !Number.isInteger(expected))
                 return invalid("expectedMatches must be a positive integer");
         }
         catch (err) {
@@ -37,7 +37,7 @@ export const replaceInFileTool = {
         const file = sandboxWritePath(ctx.cwd, requiredString(call, "path"));
         const find = requiredString(call, "find");
         const replacement = requiredString(call, "replace");
-        const expected = optionalNumber(call, "expectedMatches");
+        const expected = optionalNumber(call, "expectedMatches") ?? 1;
         const source = await readFile(file, "utf8");
         const count = countOccurrences(source, find);
         if (count === 0) {
@@ -49,7 +49,7 @@ export const replaceInFileTool = {
                 matches: 0,
             };
         }
-        if (expected !== undefined && count !== expected) {
+        if (count !== expected) {
             return {
                 ok: false,
                 output: `expected ${expected} match(es) but found ${count} in ${file}; file unchanged`,

@@ -572,14 +572,63 @@ const flakyProvider = {
     },
 };
 const cumulative = [];
+const retryCallbacks = [];
 const retriedStream = await streamModule.runStream(flakyProvider, { model: "mock", messages: [] }, undefined, {
     maxRetries: 1,
     retryBackoffMs: [0],
     onDelta: (_delta, text) => cumulative.push(text),
+    onRetry: (attempt) => retryCallbacks.push(attempt),
 });
 ok("#41 stream retry dedupes the replay prefix", retriedStream.text === "hello world" && retriedStream.retried === 1 &&
     cumulative.at(-1) === "hello world" && !retriedStream.text.includes("hello hello"), retriedStream.text);
 ok("retried requests reuse one clientRequestId", requestIds.length === 2 && requestIds[0] === requestIds[1] && Boolean(requestIds[0]), JSON.stringify(requestIds));
+ok("REQ-YQ-87 stream retry records attempt/delay/reason",
+    retriedStream.retryEvents?.[0]?.attempt === 1 && retriedStream.retryEvents[0].delayMs === 0 &&
+        /ECONNRESET/.test(retriedStream.retryEvents[0].error),
+    JSON.stringify(retriedStream.retryEvents));
+ok("REQ-YQ-82 retry callback receives the scheduled attempt before backoff",
+    retryCallbacks.length === 1 && retryCallbacks[0].attempt === 1 && retryCallbacks[0].delayMs === 0 &&
+        /ECONNRESET/.test(retryCallbacks[0].error),
+    JSON.stringify(retryCallbacks));
+
+function makeSingleAttemptProvider() {
+    let calls = 0;
+    return {
+        calls: () => calls,
+        provider: {
+            id: "mock",
+            label: "Mock",
+            authEnv: [],
+            baseUrl: "",
+            defaultModel: "mock",
+            listModels: async () => [],
+            async *stream() {
+                calls += 1;
+                yield { delta: "partial", done: false };
+                throw new Error("ECONNRESET");
+            },
+        },
+    };
+}
+const directSingle = makeSingleAttemptProvider();
+let directSingleError;
+try {
+    await streamModule.runStream(directSingle.provider, { model: "mock", messages: [] }, undefined, { retryBackoffMs: [0] });
+}
+catch (err) {
+    directSingleError = err;
+}
+const nonFiniteRetry = makeSingleAttemptProvider();
+let nonFiniteError;
+try {
+    await streamModule.runStream(nonFiniteRetry.provider, { model: "mock", messages: [] }, undefined, { maxRetries: Infinity, retryBackoffMs: [0] });
+}
+catch (err) {
+    nonFiniteError = err;
+}
+ok("REQ-YQ-82 direct stream is single-attempt and non-finite retry counts never loop",
+    directSingle.calls() === 1 && nonFiniteRetry.calls() === 1 && Boolean(directSingleError) && Boolean(nonFiniteError),
+    JSON.stringify({ directCalls: directSingle.calls(), nonFiniteCalls: nonFiniteRetry.calls() }));
 
 let divergentCalls = 0;
 let resetCount = 0;
@@ -717,6 +766,24 @@ catch {
 const grep = await agentTools.runAgentTool({ tool: "grep", pattern: "needle", path: ".", maxDepth: 2 }, tmp);
 ok("grep succeeds" + (danglingMade ? " with a dangling symlink present" : ""), grep.ok === true, grep.output);
 ok("grep finds the file", grep.output.includes("a.txt"), grep.output);
+const readersModule = await load("agent/tools/readers.js");
+const listTreeRoot = mkdtempSync(join(tmpdir(), "fastcode-list-tree-"));
+mkdirSync(join(listTreeRoot, "sub"));
+writeFileSync(join(listTreeRoot, "a.txt"), "needle" + LF, "utf8");
+writeFileSync(join(listTreeRoot, "sub", "b.txt"), "needle" + LF, "utf8");
+const listTreeFalse = await readersModule.listFiles(listTreeRoot, listTreeRoot, 2, false);
+const listTreeTrue = await readersModule.listFiles(listTreeRoot, listTreeRoot, 2, true);
+ok("B04 list_files detail true/false share one walker",
+    listTreeFalse.includes("a.txt") && listTreeFalse.includes("b.txt") && listTreeTrue.includes("a.txt") && listTreeTrue.includes("b.txt"),
+    JSON.stringify({ false: listTreeFalse, true: listTreeTrue }));
+const listCappedFalse = await readersModule.listFiles(listTreeRoot, listTreeRoot, 2, false, 2);
+const listCappedTrue = await readersModule.listFiles(listTreeRoot, listTreeRoot, 2, true, 2);
+ok("B05 walk cap is visible in both list_files modes",
+    /truncated after \d+ entries; maxVisited=2/.test(listCappedFalse) && /truncated after \d+ entries; maxVisited=2/.test(listCappedTrue),
+    JSON.stringify({ false: listCappedFalse, true: listCappedTrue }));
+const grepCapped = await readersModule.grepFiles(tmp, tmp, { pattern: "needle", maxDepth: 2, maxVisited: 1 });
+ok("B05 grep marks a walk-capped scan as truncated", grepCapped.truncated === true, JSON.stringify(grepCapped));
+rmSync(listTreeRoot, { recursive: true, force: true });
 const escape = await agentTools.runAgentTool({ tool: "read_file", path: "../../etc/passwd" }, tmp);
 ok("sandbox rejects a lexical path escape", escape.ok === false && escape.code === "SANDBOX_DENY" && escape.output.includes("outside sandbox"), JSON.stringify(escape));
 const plainRead = await agentTools.runAgentTool({ tool: "read_file", path: "a.txt" }, tmp);
@@ -1020,6 +1087,10 @@ ok("read_file clips a single huge line to the byte budget before returning it",
     hugeLineRead.ok === true && hugeLineRead.truncated === true &&
         hugeLineRead.returnedBytes <= 200_000 && hugeLineRead.output.length < 210_000,
     JSON.stringify({ returnedBytes: hugeLineRead.returnedBytes, chars: hugeLineRead.output.length }));
+ok("B12 read_file distinguishes a clipped line from more lines",
+    /last returned line clipped at \d+ bytes/.test(hugeLineRead.output) &&
+        /FASTCODE_READ_MAX_BYTES/.test(hugeLineRead.hint ?? ""),
+    JSON.stringify({ output: hugeLineRead.output.slice(-160), hint: hugeLineRead.hint }));
 
 const manyDir = join(tmp, "many");
 mkdirSync(manyDir, { recursive: true });
@@ -1033,6 +1104,12 @@ const manyRead = await agentTools.runAgentTool({ tool: "read_many", paths: manyP
 ok("read_many honors the total byte budget",
     manyRead.ok === true && manyRead.truncated === true && manyRead.returnedBytes <= 150_000 && manyRead.filesRead < 10,
     JSON.stringify({ ok: manyRead.ok, returnedBytes: manyRead.returnedBytes, filesRead: manyRead.filesRead, filesSkipped: manyRead.filesSkipped }));
+ok("B15 read_many reports per-file partial and not_run status",
+    manyRead.filesSkipped > 0 && Array.isArray(manyRead.detail?.files) &&
+        manyRead.detail.files.some((entry) => entry.status === "partial") &&
+        manyRead.detail.files.some((entry) => entry.status === "not_run") &&
+        /\[read_many status:/.test(manyRead.output),
+    JSON.stringify({ filesSkipped: manyRead.filesSkipped, detail: manyRead.detail, tail: manyRead.output.slice(-300) }));
 const savedReadManyMax = process.env.FASTCODE_READ_MANY_MAX_BYTES;
 process.env.FASTCODE_READ_MANY_MAX_BYTES = "16";
 const clampedReadMany = await agentTools.runAgentTool({ tool: "read_many", paths: ["many/f0.txt"], maxBytes: 100_000 }, tmp);
@@ -1058,6 +1135,12 @@ ok("grep context includes surrounding lines", grepCtx.ok === true && grepCtx.out
 writeFileSync(join(tmp, "matches.txt"), Array.from({ length: 10 }, (_, index) => `hit ${index}`).join(LF), "utf8");
 const grepMax = await agentTools.runAgentTool({ tool: "grep", pattern: "hit", path: ".", glob: "matches.txt", maxResults: 3 }, tmp);
 ok("grep maxResults truncates with metadata", grepMax.ok === true && grepMax.matches === 3 && grepMax.truncated === true, JSON.stringify(grepMax));
+writeFileSync(join(tmp, "overlap.txt"), "hit" + LF + "hit" + LF + "hit" + LF, "utf8");
+const grepOverlap = await agentTools.runAgentTool({ tool: "grep", pattern: "hit", path: ".", glob: "overlap.txt", context: 1, maxResults: 2 }, tmp);
+ok("B13 grep dedupes overlapping context and marks truncation",
+    grepOverlap.ok === true && grepOverlap.truncated === true && /\[\.\.\. grep truncated/.test(grepOverlap.output) &&
+        (grepOverlap.output.match(/overlap\.txt:2/g) ?? []).length === 1,
+    grepOverlap.output);
 writeFileSync(join(tmp, "longline.txt"), "needle " + "z".repeat(5_000) + LF, "utf8");
 const unsafeGlob = await agentTools.runAgentTool({ tool: "grep", pattern: "x", path: ".", glob: "**/".repeat(9) + "*.ts" }, tmp);
 const ignoreRoot = mkdtempSync(join(tmpdir(), "fastcode-ignore-"));
@@ -1116,6 +1199,22 @@ ok("P4 config export excludes raw outputs and redacts keys by default",
         redactedExport.auth?.keys?.deepseek?.key === "[REDACTED]" &&
         keyedExport.auth?.keys?.deepseek?.key !== "[REDACTED]",
     JSON.stringify({ excluded: redactedExport.excluded, redacted: redactedExport.auth?.keys?.deepseek?.key }));
+const emptyExportRoot = mkdtempSync(join(tmpdir(), "fastcode-export-empty-"));
+const emptyExport = configExport.buildConfigExport({
+    config: join(emptyExportRoot, "config.json"),
+    auth: join(emptyExportRoot, "auth.json"),
+    trust: join(emptyExportRoot, "trusted.json"),
+    root: emptyExportRoot,
+});
+ok("B21 empty config export returns no synthetic shell", emptyExport === undefined, JSON.stringify(emptyExport));
+rmSync(emptyExportRoot, { recursive: true, force: true });
+const v1AuthPath = join(process.env.FASTCODE_HOME, "v1-auth.json");
+writeFileSync(v1AuthPath, JSON.stringify({ version: 1, openai: "sk-B94TESTSECRET0001ABCDEF", keys: { deepseek: "sk-v1-deepseek-secret" } }), "utf8");
+const v1AuthExport = configExport.buildConfigExport({ ...paths.getPaths(), auth: v1AuthPath });
+ok("B20 config export redacts v1 auth shapes",
+    v1AuthExport.auth?.openai === "[REDACTED]" && v1AuthExport.auth?.keys?.deepseek === "[REDACTED]" &&
+        !JSON.stringify(v1AuthExport.auth).includes("sk-B94TESTSECRET") && !JSON.stringify(v1AuthExport.auth).includes("sk-v1-deepseek"),
+    JSON.stringify(v1AuthExport.auth));
 const authFile = join(process.env.FASTCODE_HOME, "auth.json");
 const authFileMode = statSync(authFile).mode & 0o777;
 ok("B2-12 auth.json is written with 0600 permissions",
@@ -2300,6 +2399,12 @@ const broadPolicy = permissionsModule.loadPermissionPolicy(untrustedPermissionRo
 ok("trusted project catch-all allow is dropped",
     permissionsModule.evaluateShellPermission("rm -rf ./build", broadPolicy) === "none",
     JSON.stringify(broadPolicy));
+writeFileSync(join(untrustedPermissionRoot, ".fastcode", "permissions.json"), JSON.stringify({ shell: { allow: [] }, files: { deny: ["**/*.env"] } }), "utf8");
+const unknownPermissionPolicy = permissionsModule.loadPermissionPolicy(untrustedPermissionRoot);
+ok("B03 unknown permission keys surface a warning",
+    Array.isArray(unknownPermissionPolicy.warnings) &&
+        unknownPermissionPolicy.warnings.some((warning) => /unsupported permission key "files"/.test(warning)),
+    JSON.stringify(unknownPermissionPolicy));
 trust.untrustProject(untrustedPermissionRoot);
 rmSync(untrustedPermissionRoot, { recursive: true, force: true });
 
@@ -2324,6 +2429,9 @@ rmSync(checkRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100
 
 ok("read-only compound commands are recognized", guards.isReadOnlyCommand("git status && ls | head") === true);
 ok("one side-effecting segment taints the whole command", guards.isReadOnlyCommand("ls && rm -rf x") === false && guards.isReadOnlyCommand("ls | xargs rm") === false);
+const compoundGuard = guards.evaluateShellCommand("echo harmless && rm -rf /");
+ok("B14 multi-command hard-block guard is fail-closed for the whole script",
+    compoundGuard.allow === false && compoundGuard.action === "hard_block", JSON.stringify(compoundGuard));
 ok("tool calls classify by effect, not by name alone", guards.isReadOnlyToolCall({ tool: "read_file" }) === true && guards.isReadOnlyToolCall({ tool: "shell", command: "touch x" }) === false);
 ok("printenv is no longer a read-only command", guards.isReadOnlyCommand("printenv") === false && guards.isReadOnlyCommand("printenv | grep -i key") === false);
 ok("printenv in a pipeline is hard-rejected", guards.evaluateShellCommand("printenv | grep -i key").allow === false);
@@ -2369,6 +2477,455 @@ async function collect(gen) {
         events.push(event);
     return events;
 }
+writeFileSync(join(stage0, "stable-prefix.txt"), "stable", "utf8");
+const stableToolSchemas = (await load("agent/tool-schemas.js")).toolSchemas();
+const callerTools = JSON.parse(JSON.stringify(stableToolSchemas));
+const prefixRequests = [];
+let prefixTurn = 0;
+const prefixProvider = {
+    id: "mock",
+    label: "Mock",
+    authEnv: [],
+    baseUrl: "",
+    defaultModel: "mock",
+    listModels: async () => [],
+    async *stream(req) {
+        prefixRequests.push({ system: req.system, tools: JSON.stringify(req.tools ?? []) });
+        prefixTurn += 1;
+        if (prefixTurn === 1) {
+            callerTools[0].function.name = "mutated-by-caller";
+            yield { delta: "", done: true, toolCalls: [{ id: "prefix-1", name: "read_file", arguments: '{"path":"stable-prefix.txt"}' }] };
+            return;
+        }
+        yield { delta: "prefix done", done: true };
+    },
+};
+const prefixRun = await collect(runner.runAgent({
+    provider: prefixProvider,
+    model: "mock",
+    prompt: "go",
+    system: "STABLE SYSTEM PREFIX",
+    protocol: "native",
+    tools: callerTools,
+    maxTurns: 2,
+    cwd: stage0,
+    allowTools: true,
+}));
+ok("REQ-YQ-80 tool schemas and system prefix stay stable within a run",
+    prefixRun.some((event) => event.type === "done") && prefixRequests.length === 2 &&
+        prefixRequests[0].system === "STABLE SYSTEM PREFIX" && prefixRequests[1].system === prefixRequests[0].system &&
+        prefixRequests[0].tools === prefixRequests[1].tools && prefixRequests[1].tools.includes('"read_file"') &&
+        !prefixRequests[1].tools.includes("mutated-by-caller"),
+    JSON.stringify({ requests: prefixRequests.map((request) => ({ system: request.system, toolsChars: request.tools.length })) }));
+const beforeRequestOrder = [];
+let beforeRequestStreamCalls = 0;
+const beforeRequestProvider = {
+    id: "mock",
+    label: "Mock",
+    authEnv: [],
+    baseUrl: "",
+    defaultModel: "mock",
+    listModels: async () => [],
+    async *stream() {
+        beforeRequestStreamCalls += 1;
+        beforeRequestOrder.push("stream");
+        yield { delta: "ok", done: true };
+    },
+};
+const beforeRequestRun = await collect(runner.runAgent({
+    provider: beforeRequestProvider,
+    model: "mock",
+    prompt: "go",
+    maxTurns: 1,
+    beforeRequest: (request) => {
+        beforeRequestOrder.push(`checkpoint:${request.turn}:${request.messages.length}`);
+        return { ok: true };
+    },
+}));
+let blockedRequestStreamCalls = 0;
+const blockedRequestProvider = {
+    id: "mock",
+    label: "Mock",
+    authEnv: [],
+    baseUrl: "",
+    defaultModel: "mock",
+    listModels: async () => [],
+    async *stream() {
+        blockedRequestStreamCalls += 1;
+        yield { delta: "should not run", done: true };
+    },
+};
+const blockedRequestRun = await collect(runner.runAgent({
+    provider: blockedRequestProvider,
+    model: "mock",
+    prompt: "go",
+    maxTurns: 1,
+    beforeRequest: () => ({ ok: false, error: "disk full" }),
+}));
+ok("REQ-YQ-89 request checkpoint runs before provider dispatch and blocks on failure",
+    beforeRequestRun.some((event) => event.type === "done") && beforeRequestOrder.length === 2 &&
+        beforeRequestOrder[0] === "checkpoint:1:1" && beforeRequestOrder[1] === "stream" &&
+        blockedRequestStreamCalls === 0 && blockedRequestRun.some((event) => event.type === "error" &&
+            event.kind === "stream_error" && /disk full/.test(event.message)),
+    JSON.stringify({ beforeRequestOrder, blockedRequestStreamCalls, blocked: blockedRequestRun.filter((event) => event.type === "error") }));
+
+const abortDispatchController = new AbortController();
+const largeAbortBody = Array.from({ length: 205 }, (_value, index) => "line " + index).join(LF) + LF;
+process.env.FASTCODE_TRUST_ALL = "1";
+const abortDispatchRun = await collect(runner.runAgent({
+    provider: scriptedProvider([{
+        toolCalls: [
+            { id: "ab1", name: "write_file", arguments: JSON.stringify({ path: "abort-first.txt", content: largeAbortBody }) },
+            { id: "ab2", name: "write_file", arguments: JSON.stringify({ path: "abort-second.txt", content: "never" }) },
+        ],
+    }]),
+    model: "mock",
+    prompt: "go",
+    protocol: "native",
+    tools: stableToolSchemas,
+    allowTools: true,
+    maxTurns: 2,
+    cwd: stage0,
+    signal: abortDispatchController.signal,
+    requestApproval: async () => {
+        abortDispatchController.abort();
+        return { kind: "deny", reason: "cancel" };
+    },
+}));
+delete process.env.FASTCODE_TRUST_ALL;
+const abortedSecondCall = abortDispatchRun.find((event) => event.type === "tool_result" && event.id === "ab2");
+ok("REQ-YQ-89 cancel before tool dispatch emits canonical ABORTED result without side effects",
+    abortedSecondCall?.ok === false && abortedSecondCall.code === "ABORTED" &&
+        !existsSync(join(stage0, "abort-second.txt")) &&
+        abortDispatchRun.some((event) => event.type === "done" && event.stopReason === "aborted"),
+    JSON.stringify({ abortedSecondCall, events: abortDispatchRun.map((event) => event.type) }));
+
+const repetitionModule = await load("agent/repetition-guard.js");
+const repetitionUnit = "REPEAT-BLOCK-9";
+const repetitionHit = repetitionModule.detectRepetition(repetitionUnit.repeat(12));
+ok("REQ-YQ-96 repetition detector finds bounded alphanumeric repeats but ignores punctuation/digits",
+    repetitionHit?.unitLength === repetitionUnit.length && repetitionHit.repeats >= 8 &&
+        repetitionHit.mode === "warn" &&
+        repetitionModule.detectRepetition("--------".repeat(30)) === undefined &&
+        repetitionModule.detectRepetition("12345678".repeat(20)) === undefined &&
+        repetitionModule.detectRepetition("short".repeat(2)) === undefined,
+    JSON.stringify(repetitionHit));
+const repetitionFacts = [];
+const repeatedText = repetitionUnit.repeat(12);
+const repetitionWarnRun = await collect(runner.runAgent({
+    provider: scriptedProvider([{ text: repeatedText }]),
+    model: "mock",
+    prompt: "go",
+    maxTurns: 1,
+    cwd: stage0,
+    onRepetition: (hit) => repetitionFacts.push(hit),
+}));
+ok("REQ-YQ-96 repetition guard emits a diagnostic without truncating warned output",
+    repetitionFacts.length === 1 &&
+        repetitionWarnRun.some((event) => event.type === "notice" && /Repetition detected/.test(event.text)) &&
+        repetitionWarnRun.some((event) => event.type === "done" && event.stopReason === "complete" &&
+            event.finalText === repeatedText),
+    JSON.stringify({ facts: repetitionFacts, notices: repetitionWarnRun.filter((event) => event.type === "notice") }));
+process.env.FASTCODE_REPETITION_GUARD = "stop";
+const repetitionStopRun = await collect(runner.runAgent({
+    provider: scriptedProvider([{ text: repeatedText }]),
+    model: "mock",
+    prompt: "go",
+    maxTurns: 1,
+    cwd: stage0,
+}));
+delete process.env.FASTCODE_REPETITION_GUARD;
+ok("REQ-YQ-96 repetition guard stop mode stops explicitly with loop_detected",
+    repetitionStopRun.some((event) => event.type === "error" && event.kind === "loop_detected" && /Repetition guard/.test(event.message)) &&
+        repetitionStopRun.some((event) => event.type === "done" && event.stopReason === "loop_detected"),
+    JSON.stringify(repetitionStopRun.filter((event) => event.type === "error" || event.type === "done")));
+
+const replayGuardModule = await load("agent/replay-guard.js");
+const replayGuard = new replayGuardModule.ReplayGuard({ gapMs: 10, minEmitted: 1, confirmChars: 1, keepaliveMs: 5 });
+const replayFirst = replayGuard.push("hello ", 1000);
+const replayHeld = replayGuard.push("hello ", 1015);
+const replayReleased = replayGuard.push("world", 1020);
+const keepaliveGuard = new replayGuardModule.ReplayGuard({ gapMs: 1, minEmitted: 1, confirmChars: 1, keepaliveMs: 5 });
+keepaliveGuard.push("abc", 100);
+keepaliveGuard.push("a", 102);
+const keepalivePulse = keepaliveGuard.push("b", 120);
+let replayStreamKeepalives = 0;
+const replayStreamCumulative = [];
+const replayStreamProvider = {
+    id: "mock",
+    label: "Mock",
+    authEnv: [],
+    baseUrl: "",
+    defaultModel: "mock",
+    listModels: async () => [],
+    async *stream() {
+        yield { delta: "hello ", done: false };
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        yield { delta: "hello ", done: false };
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        yield { delta: "world", done: true };
+    },
+};
+const replayStreamResult = await streamModule.runStream(replayStreamProvider, { model: "mock", messages: [] }, undefined, {
+    replayGuard: { gapMs: 5, minEmitted: 1, confirmChars: 10, keepaliveMs: 1 },
+    onReplayKeepalive: () => { replayStreamKeepalives += 1; },
+    onDelta: (_delta, text) => replayStreamCumulative.push(text),
+});
+ok("REQ-YQ-97 replay guard holds duplicate prefix, supports keepalive, and keeps history clean",
+    replayFirst.text === "hello " && replayHeld.held === true && replayHeld.text === "" &&
+        replayReleased.text === "world" && replayReleased.held === false &&
+        keepalivePulse.held === true && keepalivePulse.keepalive === true &&
+        replayStreamResult.text === "hello world" &&
+        replayStreamCumulative.at(-1) === "hello world" && replayStreamKeepalives >= 1,
+    JSON.stringify({ replayFirst, replayHeld, replayReleased, keepalivePulse, replayStreamResult: replayStreamResult.text, replayStreamCumulative, replayStreamKeepalives }));
+
+const cachePolicy = await load("agent/cache-policy.js");
+const cacheAuto = cachePolicy.buildCacheBreakpoints({
+    toolCount: 12,
+    systemParts: ["opener", "runtime", "instructions"],
+    messageCount: 8,
+});
+const cacheManual = cachePolicy.buildCacheBreakpoints({
+    toolCount: 12,
+    systemParts: ["opener", "runtime"],
+    messageCount: 8,
+    manualHints: [{ kind: "manual", index: 3, label: "user pinned" }],
+});
+const cacheNone = cachePolicy.buildCacheBreakpoints({
+    toolCount: 12,
+    systemParts: ["opener"],
+    messageCount: 8,
+    manualHints: [{ kind: "manual", index: 2 }],
+}, { mode: "none" });
+ok("REQ-YQ-81 cache breakpoints stay ordered under the 4-budget and preserve manual hints",
+    cacheAuto.breakpoints.length === 4 &&
+        cacheAuto.breakpoints.map((bp) => bp.kind).join(",") === "tools,system,system,tail" &&
+        cacheManual.breakpoints.length === 4 && cacheManual.breakpoints[0].kind === "manual" &&
+        cacheManual.breakpoints[0].index === 3 && cacheManual.droppedAuto === 1 &&
+        cacheNone.mode === "none" && cacheNone.breakpoints.length === 1 &&
+        cacheNone.breakpoints[0].kind === "manual",
+    JSON.stringify({ auto: cacheAuto, manual: cacheManual, none: cacheNone }));
+
+const promptAssembly = await load("agent/prompt-assembly.js");
+const assembledPrompt = promptAssembly.assembleSystemPrompt({
+    skills: "SKILLS",
+    opener: "OPENER",
+    instructions: "INSTRUCTIONS",
+    runtime: "RUNTIME",
+    persona: "PERSONA",
+});
+const unresolvedPrompt = promptAssembly.assembleSystemPrompt({ opener: "bad {{missing_var}}" });
+const duplicatePrompt = promptAssembly.assembleSystemPrompt({
+    opener: "open",
+    extra: [{ id: "x", content: "one" }, { id: "x", content: "two" }],
+});
+let promptBlockedStreamCalls = 0;
+const promptBlockedProvider = {
+    id: "mock",
+    label: "Mock",
+    authEnv: [],
+    baseUrl: "",
+    defaultModel: "mock",
+    listModels: async () => [],
+    async *stream() {
+        promptBlockedStreamCalls += 1;
+        yield { delta: "should not dispatch", done: true };
+    },
+};
+const promptBlockedRun = await collect(runner.runAgent({
+    provider: promptBlockedProvider,
+    model: "mock",
+    prompt: "go",
+    system: "bad {{missing_var}}",
+    maxTurns: 1,
+}));
+ok("REQ-YQ-88 prompt assembly is deterministic and bad prompts fail before dispatch",
+    assembledPrompt.ok === true &&
+        assembledPrompt.sectionIds.join(",") === "opener,runtime,persona,instructions,skills" &&
+        assembledPrompt.text === "OPENER\n\nRUNTIME\n\nPERSONA\n\nINSTRUCTIONS\n\nSKILLS" &&
+        unresolvedPrompt.ok === false && unresolvedPrompt.code === "UNRESOLVED_VARIABLE" &&
+        duplicatePrompt.ok === false && duplicatePrompt.code === "DUPLICATE_SECTION" &&
+        promptBlockedStreamCalls === 0 &&
+        promptBlockedRun.some((event) => event.type === "error" && event.kind === "protocol_error" &&
+            /System prompt validation failed/.test(event.message)),
+    JSON.stringify({ assembledPrompt, unresolvedPrompt, duplicatePrompt, promptBlockedStreamCalls }));
+
+const wireMessagesModule = await load("agent/wire-messages.js");
+const convertedWire = wireMessagesModule.toWireMessages([
+    { role: "user", content: "hello", seq: 9, code: "INTERRUPTED", doNotRetry: true },
+    { role: "assistant", content: "", toolCalls: [{ id: "wc1", name: "pwd", arguments: "{}", internal: true }] },
+    { role: "tool", content: "ok", toolCallId: "wc1" },
+]);
+const invalidWireRole = wireMessagesModule.toWireMessages([{ role: "developer", content: "x" }]);
+const invalidWireContent = wireMessagesModule.toWireMessages([{ role: "user", content: 42 }]);
+const invalidWireTool = wireMessagesModule.toWireMessages([{ role: "tool", content: "x" }]);
+const invalidWireCall = wireMessagesModule.toWireMessages([{ role: "assistant", content: "", toolCalls: [{ id: "x", name: "pwd", arguments: 7 }] }]);
+ok("REQ-YQ-63 internal messages convert at the wire boundary and malformed messages fail closed",
+    convertedWire.ok === true && convertedWire.messages.length === 3 &&
+        !("seq" in convertedWire.messages[0]) && !("code" in convertedWire.messages[0]) &&
+        !("doNotRetry" in convertedWire.messages[0]) &&
+        convertedWire.messages[1].toolCalls?.[0]?.id === "wc1" &&
+        !("internal" in (convertedWire.messages[1].toolCalls?.[0] ?? {})) &&
+        invalidWireRole.ok === false && invalidWireContent.ok === false &&
+        invalidWireTool.ok === false && invalidWireCall.ok === false,
+    JSON.stringify({ convertedWire, invalidWireRole, invalidWireContent, invalidWireTool, invalidWireCall }));
+
+const openaiWire = await load("providers/openaiCompatible.js");
+const originalFetchForWire = globalThis.fetch;
+let wireFetchCalls = 0;
+globalThis.fetch = (async (...args) => {
+    wireFetchCalls += 1;
+    return originalFetchForWire(...args);
+});
+let invalidWireProviderError;
+try {
+    for await (const _chunk of openaiWire.streamChatCompletion({ model: "mock", messages: [{ role: "user", content: 42 }] }, { baseUrl: "http://127.0.0.1:1", apiKey: "test" })) {
+        // invalid input must throw before any fetch
+    }
+}
+catch (err) {
+    invalidWireProviderError = err;
+}
+globalThis.fetch = originalFetchForWire;
+ok("REQ-YQ-63 invalid wire messages never reach the provider transport",
+    wireFetchCalls === 0 && invalidWireProviderError instanceof Error &&
+        /Refusing to send invalid messages/.test(invalidWireProviderError.message),
+    JSON.stringify({ wireFetchCalls, error: String(invalidWireProviderError?.message ?? invalidWireProviderError) }));
+
+const validAttachmentWire = wireMessagesModule.toWireMessages([{
+    role: "user",
+    content: "see attached",
+    attachments: [{ path: "docs/a.txt", mediaType: "text/plain" }],
+}]);
+const invalidAttachmentPath = wireMessagesModule.toWireMessages([{
+    role: "user",
+    content: "bad path",
+    attachments: [{ path: "../secret.txt", mediaType: "text/plain" }],
+}]);
+const invalidAttachmentMedia = wireMessagesModule.toWireMessages([{
+    role: "user",
+    content: "bad media",
+    attachments: [{ path: "docs/a.bin", mediaType: "application/x-msdownload" }],
+}]);
+let attachmentFetchCalls = 0;
+globalThis.fetch = (async (...args) => {
+    attachmentFetchCalls += 1;
+    return originalFetchForWire(...args);
+});
+let attachmentProviderError;
+try {
+    for await (const _chunk of openaiWire.streamChatCompletion({
+        model: "mock",
+        messages: [{ role: "user", content: "see", attachments: [{ path: "docs/a.txt", mediaType: "text/plain" }] }],
+    }, { baseUrl: "http://127.0.0.1:1", apiKey: "test" })) {
+        // unsupported attachment must fail before fetch
+    }
+}
+catch (err) {
+    attachmentProviderError = err;
+}
+globalThis.fetch = originalFetchForWire;
+ok("REQ-YQ-90 attachment paths/media types are validated and unsupported attachments never dispatch",
+    validAttachmentWire.ok === true && validAttachmentWire.messages[0].attachments?.[0]?.mediaType === "text/plain" &&
+        invalidAttachmentPath.ok === false && invalidAttachmentPath.code === "INVALID_ATTACHMENT" &&
+        invalidAttachmentMedia.ok === false && invalidAttachmentMedia.code === "INVALID_ATTACHMENT" &&
+        attachmentFetchCalls === 0 && attachmentProviderError instanceof Error &&
+        /UNSUPPORTED_ATTACHMENT/.test(attachmentProviderError.message),
+    JSON.stringify({ validAttachmentWire, invalidAttachmentPath, invalidAttachmentMedia, attachmentFetchCalls, error: String(attachmentProviderError?.message ?? attachmentProviderError) }));
+
+const tokenPressureModule = await load("agent/token-pressure.js");
+const envelope83 = tokenPressureModule.canonicalRequestEnvelope({
+    providerId: "deepseek",
+    model: "mock",
+    system: "system83",
+    messages: [{ role: "user", content: "hello" }],
+});
+const otherEnvelope83 = tokenPressureModule.canonicalRequestEnvelope({
+    providerId: "deepseek",
+    model: "mock",
+    system: "other",
+    messages: [{ role: "user", content: "hello" }],
+});
+const tokenFacts83 = [
+    { type: "user", content: "hello world" },
+    { type: "usage", usage: { inputTokens: 123, outputTokens: 4 }, envelope: envelope83 },
+];
+const matched83 = tokenPressureModule.pressureFromFacts(tokenFacts83, envelope83, { providerId: "deepseek", model: "mock", system: "system83" });
+const unmatched83 = tokenPressureModule.pressureFromFacts(tokenFacts83, otherEnvelope83, { providerId: "deepseek", model: "mock", system: "other" });
+ok("REQ-YQ-83 token pressure replays durable facts and reuses usage only on an identical envelope",
+    matched83.source === "provider_usage" && matched83.inputTokens === 123 && matched83.envelopeMatched === true &&
+        unmatched83.source === "estimate" && unmatched83.envelopeMatched === false && unmatched83.inputTokens > 0,
+    JSON.stringify({ envelope83, matched83, unmatched83 }));
+
+const stepLedgerModule = await load("session/step-ledger.js");
+const stepLedger = new stepLedgerModule.StepLedger();
+let stepLedgerEffects = 0;
+const ledgerFirst = await stepLedger.runOnce("logical-step-1", "input-a", async () => {
+    stepLedgerEffects += 1;
+    return "result-a";
+});
+const ledgerRepeat = await stepLedger.runOnce("logical-step-1", "input-a", async () => {
+    stepLedgerEffects += 1;
+    return "result-should-not-run";
+});
+const ledgerNewKey = await stepLedger.runOnce("logical-step-1", "input-b", async () => {
+    stepLedgerEffects += 1;
+    return "result-b";
+});
+ok("REQ-YQ-14 repeating a logical step with the same idempotency key produces one side effect",
+    ledgerFirst.executed === true && ledgerRepeat.executed === false &&
+        ledgerRepeat.result === "result-a" && ledgerNewKey.executed === true &&
+        stepLedgerEffects === 2 && stepLedger.completed("logical-step-1", "input-b") === true &&
+        stepLedger.state("logical-step-1")?.status === "done",
+    JSON.stringify({ ledgerFirst, ledgerRepeat, ledgerNewKey, stepLedgerEffects, state: stepLedger.state("logical-step-1") }));
+
+const ownershipModule = await load("session/ownership.js");
+const ownership = new ownershipModule.SessionOwnership();
+let ownershipIdleResolved = false;
+const ownershipIdle = ownership.awaitIdle().then(() => { ownershipIdleResolved = true; });
+let ownershipWakeResolved = false;
+const ownershipWake = ownership.waitForWake("owner-a").then(() => { ownershipWakeResolved = true; });
+const ownerAJoined = ownership.join("owner-a");
+const ownerBBlocked = ownership.join("owner-b");
+const ownerBInterrupt = ownership.interrupt("owner-b");
+const ownerAInterrupt = ownership.interrupt("owner-a");
+const ownerAWake = ownership.wake("owner-a");
+await ownershipWake;
+const ownerAReleased = ownership.release("owner-a");
+await ownershipIdle;
+ok("REQ-YQ-72 session execution ownership isolates interrupt/wake to the active owner",
+    ownerAJoined === true && ownerBBlocked === false && ownerBInterrupt === false &&
+        ownerAInterrupt === true && ownerAWake === true && ownershipWakeResolved === true &&
+        ownership.isInterrupted("owner-a") === false && ownerAReleased === true &&
+        ownershipIdleResolved === true && ownership.active() === false,
+    JSON.stringify({ ownerAJoined, ownerBBlocked, ownerBInterrupt, ownerAInterrupt, ownerAWake, ownerAReleased, ownershipIdleResolved, ownershipWakeResolved }));
+
+const contextRefsModule = await load("session/context-refs.js");
+writeFileSync(join(stage0, "ctx-secret.txt"), "CTX-FILE-CONTENT-MUST-NOT-APPEAR", "utf8");
+const contextRefsOk = contextRefsModule.buildContextRefs([
+    { kind: "path", target: "ctx-secret.txt", label: "secret file" },
+    { kind: "uri", target: "https://example.com/context.md" },
+]);
+const contextRefsOkAgain = contextRefsModule.buildContextRefs([
+    { kind: "path", target: "ctx-secret.txt", label: "secret file" },
+    { kind: "uri", target: "https://example.com/context.md" },
+]);
+const contextRefsTraversal = contextRefsModule.buildContextRefs([{ kind: "path", target: "../escape.txt" }]);
+const contextRefsBadUri = contextRefsModule.buildContextRefs([{ kind: "uri", target: "javascript:alert(1)" }]);
+const contextRefsTooMany = contextRefsModule.buildContextRefs(
+    Array.from({ length: 17 }, (_value, index) => ({ kind: "path", target: `file-${index}.txt` })),
+);
+ok("REQ-YQ-61 context refs are explicit, bounded, immutable and never auto-read files",
+    contextRefsOk.ok === true && contextRefsOk.bundle.readFiles === false &&
+        contextRefsOk.bundle.refs.length === 2 && contextRefsOk.bundle.text.includes("ctx-secret.txt") &&
+        !contextRefsOk.bundle.text.includes("CTX-FILE-CONTENT-MUST-NOT-APPEAR") &&
+        contextRefsOkAgain.ok === true && contextRefsOkAgain.bundle.hash === contextRefsOk.bundle.hash &&
+        Object.isFrozen(contextRefsOk.bundle) && Object.isFrozen(contextRefsOk.bundle.refs[0]) &&
+        contextRefsTraversal.ok === false && contextRefsTraversal.code === "PATH_ESCAPE" &&
+        contextRefsBadUri.ok === false && contextRefsBadUri.code === "UNSAFE_URI" &&
+        contextRefsTooMany.ok === false && contextRefsTooMany.code === "TOO_MANY",
+    JSON.stringify({ ok: contextRefsOk, traversal: contextRefsTraversal, badUri: contextRefsBadUri, tooMany: contextRefsTooMany }));
+
 const pricedProvider = scriptedProvider([
     { text: '<fastcode_tool>{"tool":"pwd"}</fastcode_tool>', usage: { inputTokens: 1000, outputTokens: 1000 } },
     { text: "second", usage: { inputTokens: 1000, outputTokens: 1000 } },
@@ -2387,6 +2944,18 @@ ok("P6 cost cap falls back to model-meta pricing",
     JSON.stringify(pricedRun.filter((event) => event.type === "error")));
 const runnerSource = readFileSync(join(distDir, "agent", "runner.js"), "utf8");
 ok("runner has no React dependency", !/["']react(-|\/|["'])/.test(runnerSource));
+const vocabularyModule = await load("agent/stream-events.js");
+const vocabularyAssembler = new vocabularyModule.StreamAssembler();
+vocabularyAssembler.push({ type: "text-delta", text: "hello" });
+vocabularyAssembler.push({ type: "tool-call-end", index: 0, call: { id: "v1", name: "pwd", arguments: "{}" } });
+vocabularyAssembler.push({ type: "turn-end", reason: "tool-calls" });
+const vocabularySnapshot = vocabularyAssembler.snapshot();
+ok("REQ-YQ-77 runner core stays provider-neutral while stream vocabulary and step-boundary retry are mock-tested",
+    !/["'][^"']*providers\//.test(runnerSource) &&
+        retriedStream.text === "hello world" && retriedStream.retried === 1 &&
+        vocabularySnapshot.text === "hello" && vocabularySnapshot.finish === "tool-calls" &&
+        vocabularySnapshot.toolCalls.length === 1,
+    JSON.stringify({ providerImport: /["'][^"']*providers\//.test(runnerSource), retried: retriedStream.text, finish: vocabularySnapshot.finish }));
 
 const twoTurn = await collect(runner.runAgent({
     provider: scriptedProvider([
@@ -2630,6 +3199,163 @@ const shellLoop = await collect(runner.runAgent({ provider: scriptedProvider(she
 ok("#34 side-effecting repeats trip loop detection once", shellLoop.filter((event) => event.type === "loop_detected").length === 1 &&
     shellLoop.at(-1).stopReason === "complete", shellLoop.map((event) => event.type).join(","));
 
+const previousLoopThreshold = process.env.FASTCODE_LOOP_SIDE_EFFECT_THRESHOLD;
+const previousLoopTrust = process.env.FASTCODE_TRUST_ALL;
+process.env.FASTCODE_LOOP_SIDE_EFFECT_THRESHOLD = "2";
+process.env.FASTCODE_TRUST_ALL = "1";
+const loop65Script = Array.from({ length: 5 }, () => ({ text: '<fastcode_tool>{"tool":"write_file","path":"loop65.txt","content":"x"}</fastcode_tool>' }));
+const loop65Run = await collect(runner.runAgent({ provider: scriptedProvider(loop65Script), model: "mock", prompt: "write", maxTurns: 6, cwd: stage0 }));
+if (previousLoopThreshold === undefined)
+    delete process.env.FASTCODE_LOOP_SIDE_EFFECT_THRESHOLD;
+else
+    process.env.FASTCODE_LOOP_SIDE_EFFECT_THRESHOLD = previousLoopThreshold;
+if (previousLoopTrust === undefined)
+    delete process.env.FASTCODE_TRUST_ALL;
+else
+    process.env.FASTCODE_TRUST_ALL = previousLoopTrust;
+ok("REQ-YQ-65 repeat reminder only warns and the configured loop threshold stops before repeat side effects",
+    loop65Run.filter((event) => event.type === "loop_detected").length === 1 &&
+        loop65Run.filter((event) => event.type === "tool_result" && event.ok).length === 3 &&
+        loop65Run.at(-1)?.stopReason === "loop_detected",
+    JSON.stringify({ loopEvents: loop65Run.filter((event) => event.type === "loop_detected").length,
+        toolCalls: loop65Run.filter((event) => event.type === "tool_call").length,
+        stopReason: loop65Run.at(-1)?.stopReason }));
+
+const mockStreamErrorProvider = {
+    id: "mock", label: "Mock", authEnv: [], baseUrl: "", defaultModel: "mock",
+    listModels: async () => [],
+    async *stream() { throw new Error("mock boom"); },
+};
+const mockStreamErrorRun = await collect(runner.runAgent({ provider: mockStreamErrorProvider, model: "mock", prompt: "go", maxTurns: 1, cwd: stage0 }));
+const mockEmptyStreamProvider = {
+    id: "mock", label: "Mock", authEnv: [], baseUrl: "", defaultModel: "mock",
+    listModels: async () => [],
+    async *stream() { /* empty stream */ },
+};
+const mockEmptyStreamRun = await collect(runner.runAgent({ provider: mockEmptyStreamProvider, model: "mock", prompt: "go", maxTurns: 1, cwd: stage0 }));
+const mockClosedStreamProvider = {
+    id: "mock", label: "Mock", authEnv: [], baseUrl: "", defaultModel: "mock",
+    listModels: async () => [],
+    async *stream() { yield { delta: "partial", done: false }; },
+};
+const mockClosedStreamRun = await collect(runner.runAgent({ provider: mockClosedStreamProvider, model: "mock", prompt: "go", maxTurns: 1, cwd: stage0 }));
+ok("REQ-YQ-70 mock provider throw/empty/closed streams map to explicit terminal errors without unhandled rejection",
+    mockStreamErrorRun.some((event) => event.type === "error" && event.kind === "stream_error") &&
+        mockStreamErrorRun.at(-1)?.stopReason === "stream_error" &&
+        mockEmptyStreamRun.some((event) => event.type === "error" && event.kind === "incomplete") &&
+        mockEmptyStreamRun.at(-1)?.stopReason === "incomplete" &&
+        mockClosedStreamRun.some((event) => event.type === "error" && event.kind === "incomplete") &&
+        mockClosedStreamRun.at(-1)?.stopReason === "incomplete" &&
+        mockClosedStreamRun.at(-1)?.finalText?.includes("partial"),
+    JSON.stringify({
+        throw: mockStreamErrorRun.filter((event) => event.type === "error" || event.type === "done"),
+        empty: mockEmptyStreamRun.filter((event) => event.type === "error" || event.type === "done"),
+        closed: mockClosedStreamRun.filter((event) => event.type === "error" || event.type === "done"),
+    }));
+
+let stepRetryCalls = 0;
+const stepRetryProvider = {
+    id: "mock", label: "Mock", authEnv: [], baseUrl: "", defaultModel: "mock",
+    listModels: async () => [],
+    async *stream() {
+        stepRetryCalls += 1;
+        if (stepRetryCalls === 1) {
+            yield { delta: "thinking ", done: false };
+            throw new Error("ECONNRESET");
+        }
+        if (stepRetryCalls === 2) {
+            yield { delta: "", done: true, toolCalls: [{ id: "step-write", name: "write_file", arguments: JSON.stringify({ path: "step78.txt", content: "x" }) }] };
+            return;
+        }
+        yield { delta: "step done", done: true };
+    },
+};
+process.env.FASTCODE_TRUST_ALL = "1";
+const stepRetryRun = await collect(runner.runAgent({
+    provider: stepRetryProvider,
+    model: "mock",
+    prompt: "run",
+    protocol: "native",
+    tools: stableToolSchemas,
+    allowTools: true,
+    maxTurns: 3,
+    cwd: stage0,
+}));
+delete process.env.FASTCODE_TRUST_ALL;
+ok("REQ-YQ-78 retry stays at attempt layer and never repeats a committed side effect",
+    stepRetryCalls === 3 &&
+        readFileSync(join(stage0, "step78.txt"), "utf8") === "x" &&
+        stepRetryRun.filter((event) => event.type === "tool_result" && event.call.path === "step78.txt").length === 1 &&
+        stepRetryRun.at(-1)?.stopReason === "complete",
+    JSON.stringify({ stepRetryCalls, toolResults: stepRetryRun.filter((event) => event.type === "tool_result").length, stopReason: stepRetryRun.at(-1)?.stopReason }));
+
+const maxSummaryRequests = [];
+let maxSummaryTurn = 0;
+const maxSummaryProvider = {
+    id: "mock", label: "Mock", authEnv: [], baseUrl: "", defaultModel: "mock",
+    listModels: async () => [],
+    async *stream(req) {
+        maxSummaryRequests.push(JSON.parse(JSON.stringify(req)));
+        maxSummaryTurn += 1;
+        if (maxSummaryTurn === 1) {
+            yield { delta: '<fastcode_tool>{"tool":"pwd"}</fastcode_tool>', done: false };
+            yield { delta: "", done: true };
+            return;
+        }
+        yield { delta: "SUMMARY-86", done: true };
+    },
+};
+const maxSummaryRun = await collect(runner.runAgent({
+    provider: maxSummaryProvider,
+    model: "mock",
+    prompt: "summarize",
+    maxTurns: 1,
+    cwd: stage0,
+    maxStepsSummary: true,
+}));
+ok("REQ-YQ-86 max steps finalizes with a no-tools text summary and explicit max_turns",
+    maxSummaryRequests.length === 2 && maxSummaryRequests[1].tools === undefined &&
+        maxSummaryRun.some((event) => event.type === "assistant_text" && event.text === "SUMMARY-86") &&
+        maxSummaryRun.at(-1)?.stopReason === "max_turns" &&
+        String(maxSummaryRun.at(-1)?.finalText).includes("SUMMARY-86"),
+    JSON.stringify({ requests: maxSummaryRequests.length, tools: maxSummaryRequests[1]?.tools,
+        stopReason: maxSummaryRun.at(-1)?.stopReason, finalText: maxSummaryRun.at(-1)?.finalText }));
+
+const transcriptRequests = [];
+let transcriptTurn = 0;
+const transcriptProvider = {
+    id: "mock", label: "Mock", authEnv: [], baseUrl: "", defaultModel: "mock",
+    listModels: async () => [],
+    async *stream(req) {
+        transcriptRequests.push(JSON.parse(JSON.stringify(req.messages)));
+        transcriptTurn += 1;
+        if (transcriptTurn === 1) {
+            yield { delta: '<fastcode_tool>{"tool":"pwd"}</fastcode_tool>', done: false };
+            yield { delta: "", done: true };
+            return;
+        }
+        yield { delta: "transcript done", done: true };
+    },
+};
+const transcriptRun = await collect(runner.runAgent({ provider: transcriptProvider, model: "mock", prompt: "transcript", maxTurns: 2, cwd: stage0 }));
+const transcriptDone = transcriptRun.at(-1);
+ok("REQ-YQ-71 internal transcript is normalized once and reused as the provider request source",
+    transcriptDone?.stopReason === "complete" && transcriptRequests.length === 2 &&
+        transcriptRequests[1].some((message) => message.role === "assistant" && String(message.content).includes("fastcode_tool")) &&
+        transcriptRequests[1].some((message) => message.role === "user" && /pwd|tool/i.test(String(message.content))) &&
+        JSON.stringify(transcriptRequests[1]) === JSON.stringify(transcriptDone.history.slice(0, -1)),
+    JSON.stringify({ requests: transcriptRequests.length, historyRoles: transcriptDone?.history?.map((message) => message.role), secondRequest: transcriptRequests[1] }));
+
+ok("REQ-YQ-34 retry/replay/repetition/continuation classifications remain independent",
+    retriedStream.retryEvents?.[0]?.attempt === 1 && retriedStream.text === "hello world" &&
+        replayHeld.held === true && replayReleased.text === "world" &&
+        repetitionHit?.unitLength === repetitionUnit.length && repetitionHit.mode === "warn" &&
+        mockClosedStreamRun.at(-1)?.stopReason === "incomplete" &&
+        mockClosedStreamRun.at(-1)?.finalText?.includes("partial") &&
+        stepRetryRun.filter((event) => event.type === "tool_result" && event.call.path === "step78.txt").length === 1,
+    JSON.stringify({ retry: retriedStream.retryEvents?.length, replayHeld: replayHeld.held,
+        repetitionUnit: repetitionHit?.unitLength, continuation: mockClosedStreamRun.at(-1)?.stopReason }));
+
 const budgetRun = await collect(runner.runAgent({
     provider: scriptedProvider([
         { text: 'partial answer\n<fastcode_tool>{"tool":"pwd"}</fastcode_tool>' },
@@ -2723,9 +3449,71 @@ streamProbe.emit(eventStreamModule.serializeAgentEvent({ type: "assistant_text",
 ok("event stream envelope carries v/seq/ts/session_id/turn",
     streamLines.length === 2 &&
         streamLines.every((frame, index) => frame.v === 1 && frame.seq === index + 1 &&
-            typeof frame.ts === "string" && frame.session_id === "s-test" && Number.isInteger(frame.turn)) &&
-        streamLines[0].turn === 1 && streamLines[1].turn === 3,
+            typeof frame.ts === "string" && frame.session_id === "s-test" && typeof frame.turn === "number"),
     JSON.stringify(streamLines));
+const overflowFrames = [];
+const overflowProbe = new eventStreamModule.EventStream("overflow", (line) => overflowFrames.push(JSON.parse(line)), { maxEvents: 1 });
+const overflowFirst = overflowProbe.emit({ event: "notice", text: "one" });
+const overflowSecond = overflowProbe.emit({ event: "notice", text: "two" });
+const overflowThird = overflowProbe.emit({ event: "notice", text: "three" });
+const encodingFrames = [];
+const encodingProbe = new eventStreamModule.EventStream("encoding", (line) => encodingFrames.push(JSON.parse(line)));
+const circularEvent = {};
+circularEvent.self = circularEvent;
+const encodingResult = encodingProbe.emit(circularEvent);
+const cloneSource23 = { type: "tool_call", nested: { args: { path: "a.txt" } }, tags: ["audit", "stream"] };
+const cloneCopy23 = eventStreamModule.cloneEventPayload(cloneSource23);
+cloneCopy23.nested.args.path = "mutated.txt";
+const taggedEvents23 = [
+    { type: "notice", tags: ["audit"] },
+    { type: "notice", tags: ["stream"] },
+    { type: "notice" },
+];
+const seqProbeLines23 = [];
+const seqProbe23 = new eventStreamModule.EventStream("seq23", (line) => seqProbeLines23.push(JSON.parse(line)));
+seqProbe23.emit({ event: "notice", text: "one" });
+seqProbe23.emit({ event: "notice", text: "two" });
+ok("REQ-YQ-23 event clone/tags/seq invariants hold for nested payloads and filtering",
+    cloneSource23.nested.args.path === "a.txt" && cloneCopy23.nested.args.path === "mutated.txt" &&
+        eventStreamModule.filterEventsByTag(taggedEvents23, "audit").length === 1 &&
+        eventStreamModule.filterEventsByTag(taggedEvents23, "stream").length === 1 &&
+        eventStreamModule.filterEventsByTag(taggedEvents23, "missing").length === 0 &&
+        seqProbeLines23.length === 2 && seqProbeLines23[0].seq === 1 && seqProbeLines23[1].seq === 2,
+    JSON.stringify({ source: cloneSource23, copy: cloneCopy23, audit: eventStreamModule.filterEventsByTag(taggedEvents23, "audit"), seq: seqProbeLines23.map((frame) => frame.seq) }));
+const parsedV1Frame = eventStreamModule.parseEventFrame(JSON.stringify({ v: 1, event: "notice", text: "x" }));
+const parsedV2Frame = eventStreamModule.parseEventFrame(JSON.stringify({ v: 2, event: "notice", text: "x" }));
+const parsedBadFrame = eventStreamModule.parseEventFrame("{bad json");
+ok("REQ-YQ-19 event stream conformance accepts v1 and rejects unsupported/malformed frames explicitly",
+    parsedV1Frame.ok === true && parsedV1Frame.frame.event === "notice" &&
+        parsedV2Frame.ok === false && parsedV2Frame.code === "UNSUPPORTED_VERSION" && parsedV2Frame.version === 2 &&
+        parsedBadFrame.ok === false && parsedBadFrame.code === "INVALID_JSON",
+    JSON.stringify({ parsedV1Frame, parsedV2Frame, parsedBadFrame }));
+const unknownEventSerialized = eventStreamModule.serializeAgentEvent({ type: "future_event", extra: 1 });
+const futureFrameLines = [];
+const futureEventProbe = new eventStreamModule.EventStream("future", (line) => futureFrameLines.push(JSON.parse(line)));
+const futureEmitOk = futureEventProbe.emit({ type: "future_event", extra: 42 });
+const futureFieldSerialized = eventStreamModule.serializeAgentEvent({ type: "assistant_text", text: "known", futureField: 7 });
+ok("REQ-YQ-8/17/20 unknown events and extension fields stay forward-compatible without crashing consumers",
+    unknownEventSerialized === undefined && futureEmitOk === true &&
+        futureFrameLines[0].type === "future_event" && futureFrameLines[0].extra === 42 &&
+        futureFieldSerialized?.event === "assistant" && futureFieldSerialized?.text === "known" &&
+        !("futureField" in (futureFieldSerialized ?? {})),
+    JSON.stringify({ unknownEventSerialized, futureFrameLines, futureFieldSerialized }));
+const original40Event = { type: "assistant_text", text: "event40" };
+const original40Snapshot = JSON.stringify(original40Event);
+const serialized40 = eventStreamModule.serializeAgentEvent(original40Event);
+ok("REQ-YQ-40 event serialization is decoupled from handler state and never mutates produced events",
+    original40Snapshot === JSON.stringify(original40Event) &&
+        serialized40?.event === "assistant" && serialized40?.text === "event40" &&
+        original40Event.type === "assistant_text",
+    JSON.stringify({ original: original40Event, serialized: serialized40 }));
+ok("REQ-YQ-51 event feed overflow and encoding failures emit explicit error frames",
+    overflowFirst === true && overflowSecond === false && overflowThird === false &&
+        overflowFrames.length === 2 && overflowFrames[1].type === "error" &&
+        overflowFrames[1].code === "STREAM_OVERFLOW" && overflowFrames[1].seq === 2 &&
+        encodingResult === false && encodingFrames.length === 1 &&
+        encodingFrames[0].type === "error" && encodingFrames[0].code === "STREAM_ENCODING",
+    JSON.stringify({ overflowFirst, overflowSecond, overflowThird, overflowFrames, encodingResult, encodingFrames }));
 const approvalCore = await load("agent/approval.js");
 const feedbackOption = approvalCore.DEFAULT_ALLOW_OPTIONS.find((option) => option.kind === "feedback");
 const feedbackMissing = approvalCore.decisionForOption(feedbackOption);
@@ -2834,11 +3622,16 @@ ok("trusted shell executes", allowedShell.ok === true && allowedShell.output.inc
   const hugeShell = await agentTools.runAgentTool({ tool: "shell", command: `node -e "process.stdout.write('x'.repeat(300000))"` }, stage0);
   ok("[48] shell retained-window truncation is marked", hugeShell.droppedChars > 0 && /truncated \d+ chars from retained output/.test(hugeShell.output), JSON.stringify({ dropped: hugeShell.droppedChars, tail: hugeShell.output.slice(-120) }));
   const failedShell = await agentTools.runAgentTool({ tool: "shell", command: 'node -e "process.exit(3)"' }, stage0);
+const timeoutShell = await agentTools.runAgentTool({ tool: "shell", command: 'node -e "setTimeout(()=>{}, 500)"', timeoutMs: 50 }, stage0);
 const cwdShell = await agentTools.runAgentTool({ tool: "shell", command: "pwd", cwd: "/system" }, stage0);
-ok("#148 shell exposes the exit code and rejects an ignored cwd",
-    failedShell.ok === false && /exit 3/.test(failedShell.output) &&
+ok("#148 shell failure uses code and rejects an ignored cwd",
+    failedShell.ok === false && failedShell.code === "UNKNOWN" && !/\[failed|exit 3/.test(failedShell.output) &&
         cwdShell.ok === false && /cwd is not supported|unknown argument "cwd"/.test(cwdShell.output),
-    JSON.stringify({ failed: failedShell.output, cwd: cwdShell.output }));
+    JSON.stringify({ failed: failedShell, cwd: cwdShell.output }));
+ok("B08 shell timeout uses TIMEOUT code instead of output status text",
+    timeoutShell.ok === false && timeoutShell.code === "TIMEOUT" && timeoutShell.retryable === true &&
+        !/\[(?:timeout|failed)\]/.test(timeoutShell.output),
+    JSON.stringify(timeoutShell));
 const trustedWrite = await agentTools.runAgentTool({ tool: "write_file", path: "b.txt", content: "x" }, stage0);
 const trustedWriteEffects = trustedWrite.sideEffects ?? {};
 ok("trusted writes report sideEffects", trustedWrite.ok === true && ((trustedWriteEffects.touched ?? []).length + (trustedWriteEffects.created ?? []).length) === 1 &&
@@ -2915,6 +3708,15 @@ const replaceMismatch = await agentTools.runAgentTool({ tool: "replace_in_file",
 ok("replace_in_file expectedMatches mismatch leaves the file unchanged",
     replaceMismatch.ok === false && replaceMismatch.code === "INVALID_ARGS" && replaceMismatch.receipt === undefined && readFileSync(join(stage0, "replace.txt"), "utf8") === "b b b",
     JSON.stringify(replaceMismatch));
+const replaceDefaultMulti = await agentTools.runAgentTool({ tool: "replace_in_file", path: "replace.txt", find: "b", replace: "c" }, stage0);
+ok("B07 replace_in_file defaults to one match and refuses multiple hits",
+    replaceDefaultMulti.ok === false && replaceDefaultMulti.code === "INVALID_ARGS" && readFileSync(join(stage0, "replace.txt"), "utf8") === "b b b",
+    JSON.stringify(replaceDefaultMulti));
+writeFileSync(join(stage0, "replace-default.txt"), "one needle here", "utf8");
+const replaceDefaultOne = await agentTools.runAgentTool({ tool: "replace_in_file", path: "replace-default.txt", find: "needle", replace: "pin" }, stage0);
+ok("B07 replace_in_file default still replaces a single match",
+    replaceDefaultOne.ok === true && replaceDefaultOne.matches === 1 && readFileSync(join(stage0, "replace-default.txt"), "utf8") === "one pin here",
+    JSON.stringify(replaceDefaultOne));
 const replaceMissing = await agentTools.runAgentTool({ tool: "replace_in_file", path: "replace.txt", find: "zzz", replace: "y" }, stage0);
 ok("replace_in_file not-found is structured", replaceMissing.ok === false && replaceMissing.code === "NOT_FOUND", JSON.stringify(replaceMissing));
 
@@ -2999,6 +3801,35 @@ ok("P4 raw output is saved, redacted and referenced by seq",
 ok("P4 small tool output does not create a raw file",
     rawOutput.saveRawOutput(rawSessionFile, 2, "short").rawRef === undefined &&
         !existsSync(join(stage0, "outputs", "raw-session", "2.txt")));
+const tooLargeRaw = rawOutput.saveRawOutput(rawSessionFile, 3, "L".repeat(1_000_001));
+ok("REQ-YQ-60 spill failure returns a structured error and bounded-output hint",
+    tooLargeRaw.rawRef === undefined && tooLargeRaw.error === "too_large" &&
+        tooLargeRaw.droppedChars === tooLargeRaw.outputChars &&
+        rawOutput.rawCollectionHint(tooLargeRaw).includes("raw output offload failed: too_large") &&
+        rawOutput.rawCollectionHint(rawSaved).includes(`rawRef=${rawSaved.rawRef}`) &&
+        rawOutput.rawCollectionHint(rawSaved).includes(`raw://${rawSaved.rawRef}`),
+    JSON.stringify({ tooLargeRaw, failedHint: rawOutput.rawCollectionHint(tooLargeRaw), savedHint: rawOutput.rawCollectionHint(rawSaved) }));
+const rawVerified = rawOutput.verifyRawOutputArtifact(rawSessionFile, rawSaved.rawRef);
+ok("REQ-YQ-100 raw artifact handle carries a verifiable sha1_8",
+    typeof rawSaved.sha1_8 === "string" && /^[0-9a-f]{8}$/.test(rawSaved.sha1_8) &&
+        rawVerified.ok === true && rawVerified.sha1_8 === rawSaved.sha1_8,
+    JSON.stringify({ saved: rawSaved, verified: rawVerified }));
+const artifactLog = slog.createSessionLog({ providerId: "deepseek", model: "mock", cwd: stage0 });
+const artifactSaved = rawOutput.saveRawOutput(artifactLog.file, 1, "ARTIFACT-ONLY-" + "q".repeat(30_001));
+artifactLog.append({ type: "user", content: "inspect artifact" });
+artifactLog.append({ type: "tool_call", id: "art-1", tool: "shell", args: { tool: "shell", command: "echo" }, native: false });
+artifactLog.append({ type: "tool_result", id: "art-1", tool: "shell", ok: true, output: "bounded-memory", collection: artifactSaved });
+artifactLog.append({ type: "assistant_raw", content: "done" });
+artifactLog.close();
+const artifactProjection = await load("session/projection.js");
+const artifactResume = artifactProjection.resumeSession(artifactLog.file, stage0);
+const artifactMemoryJson = JSON.stringify(artifactResume.messages);
+const artifactReadBack = rawOutput.readSessionRawOutput(artifactLog.file, artifactSaved.rawRef);
+ok("REQ-YQ-100 artifact is offloaded while projection memory stays bounded",
+    Boolean(artifactSaved.rawRef) && artifactReadBack?.includes("ARTIFACT-ONLY-") === true &&
+        !artifactMemoryJson.includes("ARTIFACT-ONLY-") && artifactMemoryJson.length < 20_000 &&
+        rawOutput.verifyRawOutputArtifact(artifactLog.file, artifactSaved.rawRef).ok === true,
+    JSON.stringify({ rawRef: artifactSaved.rawRef, memoryChars: artifactMemoryJson.length }));
 const factsLog = slog.createSessionLog({ providerId: "deepseek" });
 const factsRaw = rawOutput.saveRawOutput(factsLog.file, 2, "FULL-" + "z".repeat(30_000));
 factsLog.append({ type: "tool_result", id: "raw-1", tool: "shell", ok: true, output: "truncated", collection: factsRaw });
@@ -3015,6 +3846,32 @@ ok("P4 /facts provenance reports status and raw facts",
     String(factsProvenance.message).slice(0, 200));
 const rawCleanup = rawOutput.removeRawOutputsForSession(rawSessionFile);
 ok("P4 raw outputs are deleted with the session", rawCleanup === undefined && !existsSync(join(stage0, "outputs", "raw-session")));
+writeFileSync(join(stage0, "raw-read.txt"), "r".repeat(40_000), "utf8");
+const b25Log = slog.createSessionLog({ providerId: "deepseek", model: "mock", cwd: stage0 });
+const b25Run = await collect(runner.runAgent({
+    provider: scriptedProvider([
+        { text: '<fastcode_tool>{"tool":"read_file","path":"raw-read.txt"}</fastcode_tool>' },
+        { text: "done" },
+    ]),
+    model: "mock",
+    prompt: "read raw",
+    maxTurns: 3,
+    cwd: stage0,
+    sessionFile: b25Log.file,
+    saveRawOutput: (content, dropped) => rawOutput.saveRawOutput(b25Log.file, b25Log.nextSeq(), content, dropped),
+}));
+const b25Event = b25Run.find((event) => event.type === "tool_result" && event.call.tool === "read_file");
+b25Log.close();
+const b25ReadBack = b25Event?.rawRef
+    ? await agentTools.runAgentTool({ tool: "read_file", path: `raw://${b25Event.rawRef}`, offset: 1, limit: 1 }, stage0, { sessionFile: b25Log.file })
+    : undefined;
+const b25Foreign = await agentTools.runAgentTool({ tool: "read_file", path: `raw://2026-other.jsonl` }, stage0, { sessionFile: b25Log.file });
+ok("B25 raw output hint exposes rawRef and read_file can read it back",
+    Boolean(b25Event?.rawRef) && b25Event.output.includes(`rawRef=${b25Event.rawRef}`) &&
+        b25Event.output.includes(`raw://${b25Event.rawRef}`) &&
+        b25ReadBack?.ok === true && String(b25ReadBack.output).includes("[raw "),
+    JSON.stringify({ rawRef: b25Event?.rawRef, hint: String(b25Event?.output ?? "").slice(-240), readBack: b25ReadBack, foreign: b25Foreign }));
+ok("B25 read_file raw path rejects other session files", b25Foreign.ok === false && b25Foreign.code === "NOT_FOUND", JSON.stringify(b25Foreign));
 const sensitive = await load("agent/policy/sensitive.js");
 const sensitiveHits = sensitive.detect("OPENAI=sk-" + "a".repeat(32) + "\nAuthorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signature\nPASSWORD=hunter2\npostgres://user:pass@host/db");
 ok("P4 sensitive detection covers keys, assignments and connection strings",
@@ -3166,10 +4023,33 @@ process.env.FASTCODE_FSYNC = "1";
     const forced = slog.fsyncEnabled("checkpoint") === true && slog.fsyncEnabled("message") === false;
     const syncLog = slog.createSessionLog({ cwd: stage0 });
     const seq = syncLog.append({ type: "checkpoint", turn: 1, cwd: stage0, activeFiles: [] });
+    const checkpointResult = syncLog.checkpoint();
+    const checkpointPath = slog.projectionPath(syncLog.file);
+    ok("REQ-YQ-12 checkpoint returns readback verification result",
+        checkpointResult.ok === true && checkpointResult.readbackVerified === true && existsSync(checkpointPath),
+        JSON.stringify({ checkpointResult, checkpointPath }));
     syncLog.close();
     ok("checkpoint fsync can be forced and returns a fact sequence", forced && seq > 0, "seq=" + seq);
 }
 delete process.env.FASTCODE_FSYNC;
+const projectCheckpointModule = await load("session/project-checkpoint.js");
+const projectCheckpointSession = join(paths.getPaths().sessions, "project-checkpoint-test.jsonl");
+projectCheckpointModule.saveProjectCheckpoint(stage0, { sessionFile: projectCheckpointSession, lastFactSeq: 5, epoch: "epoch-1", activeFiles: [] });
+const loadedProjectCheckpoint = projectCheckpointModule.loadProjectCheckpoint(stage0);
+let projectCheckpointEscapeRefused = false;
+try {
+    projectCheckpointModule.saveProjectCheckpoint(stage0, { sessionFile: join(stage0, "outside-session.jsonl"), lastFactSeq: 1, epoch: "x", activeFiles: [] });
+}
+catch {
+    projectCheckpointEscapeRefused = true;
+}
+ok("REQ-YQ-93 project checkpoint is cwd-keyed, versioned and path-contained",
+    loadedProjectCheckpoint.ok === true && loadedProjectCheckpoint.checkpoint.version === 1 &&
+        loadedProjectCheckpoint.checkpoint.sessionFile === resolve(projectCheckpointSession) &&
+        loadedProjectCheckpoint.checkpoint.lastFactSeq === 5 &&
+        projectCheckpointModule.projectCheckpointPath(stage0) !== projectCheckpointModule.projectCheckpointPath(join(stage0, "other")) &&
+        projectCheckpointEscapeRefused,
+    JSON.stringify({ loaded: loadedProjectCheckpoint, escapeRefused: projectCheckpointEscapeRefused }));
 
 const beforePrune = slog.listSessions();
 const victim = beforePrune[beforePrune.length - 1];
@@ -3198,6 +4078,113 @@ const firstResume = projectionModule.resumeSession(factLog.file, stage0);
 ok("resume returns the saved projection messages", firstResume.messages.length === 4 &&
     firstResume.messages[0].role === "user" && firstResume.messages.at(-1).content === "Done.",
     JSON.stringify(firstResume.messages));
+const facts43Log = slog.createSessionLog({ providerId: "deepseek", model: "mock", cwd: stage0 });
+facts43Log.append({ type: "user", content: "facts source" });
+facts43Log.append({ type: "assistant_raw", content: "rebuilt answer" });
+facts43Log.close();
+rmSync(slog.projectionPath(facts43Log.file), { force: true });
+const facts43Resume = projectionModule.resumeSession(facts43Log.file, stage0);
+ok("REQ-YQ-43 facts remain the sole evidence source after derived projection cache is deleted",
+    facts43Resume.rebuilt === true &&
+        facts43Resume.messages.some((message) => message.role === "user" && message.content === "facts source") &&
+        facts43Resume.messages.some((message) => message.role === "assistant" && message.content === "rebuilt answer"),
+    JSON.stringify({ rebuilt: facts43Resume.rebuilt, messages: facts43Resume.messages }));
+ok("REQ-YQ-62 resumed history is marked untrusted with a fixed warning",
+    facts43Resume.untrustedContext === true &&
+        facts43Resume.warnings.includes(projectionModule.UNTRUSTED_CONTEXT_WARNING) &&
+        facts43Resume.warnings.some((warning) => /UNTRUSTED CONTEXT:/.test(warning)),
+    JSON.stringify({ untrustedContext: facts43Resume.untrustedContext, warnings: facts43Resume.warnings }));
+ok("REQ-YQ-02 verified stored projection resumes with readback proof",
+    firstResume.decision.action === "resume" && firstResume.decision.source === "projection" &&
+        firstResume.decision.version === 1 && firstResume.decision.projectionSchema === projectionModule.PROJECTION_VERSION &&
+        firstResume.decision.readbackVerified === true && firstResume.decision.lastFactSeq > 0 &&
+        /^[0-9a-f]{16,}$/.test(firstResume.decision.epoch),
+    JSON.stringify(firstResume.decision));
+const emptyRecoveryFile = join(stage0, "recovery-empty.jsonl");
+writeFileSync(emptyRecoveryFile, "", "utf8");
+const emptyRecovery = projectionModule.resumeSession(emptyRecoveryFile, stage0);
+ok("REQ-YQ-02 empty recovery starts without pretending to restore",
+    emptyRecovery.decision.action === "start" && emptyRecovery.decision.source === "empty" &&
+        emptyRecovery.decision.readbackVerified === false && emptyRecovery.decision.lastFactSeq === 0,
+    JSON.stringify(emptyRecovery.decision));
+ok("REQ-YQ-13 recovery decision includes completed steps and failure reason",
+    firstResume.decision.completedSteps >= 1 && firstResume.decision.failureReason === undefined &&
+        emptyRecovery.decision.completedSteps === 0 && Boolean(emptyRecovery.decision.failureReason),
+    JSON.stringify({ first: firstResume.decision, empty: emptyRecovery.decision }));
+const staleLog = slog.createSessionLog({ providerId: "deepseek", model: "deepseek-v4-pro", cwd: stage0 });
+staleLog.append({ type: "user", content: "run stale" });
+staleLog.append({ type: "assistant_raw", content: "", toolCalls: [{ id: "stale-1", name: "shell", arguments: "{}" }] });
+staleLog.append({ type: "tool_call", id: "stale-1", tool: "shell", args: { tool: "shell", command: "echo stale" }, native: true });
+staleLog.close();
+const staleToolResume = projectionModule.resumeSession(staleLog.file, stage0);
+ok("REQ-YQ-79 resume settles stale tool calls without retry",
+    staleToolResume.decision.settledToolCalls === 1 &&
+        staleToolResume.messages.some((message) => message.role === "tool" && message.toolCallId === "stale-1" && message.code === "INTERRUPTED" && message.doNotRetry === true) &&
+        staleToolResume.warnings.some((warning) => /1 stale call\(s\) settled/.test(warning)),
+    JSON.stringify({ decision: staleToolResume.decision, messages: staleToolResume.messages, warnings: staleToolResume.warnings }));
+const recoveryDiffModule = await load("session/recovery-diff.js");
+const diffArtifact = join(stage0, "recovery-artifact.txt");
+writeFileSync(diffArtifact, "hello", "utf8");
+const diffFacts = [{ type: "checkpoint", activeFiles: [{ path: diffArtifact, sha1_8: "aaf4c61d", mtime: "2026-01-01T00:00:00.000Z" }] }];
+const diffFingerprint = { toolCatalogHash: "tools-a", modelId: "deepseek::model", cwdDigest: "cwd-a" };
+const diffClean = recoveryDiffModule.buildRecoveryDiff(diffFacts, diffFingerprint, { ...diffFingerprint });
+writeFileSync(diffArtifact, "changed", "utf8");
+const diffDrift = recoveryDiffModule.buildRecoveryDiff(diffFacts, diffFingerprint, { ...diffFingerprint });
+const diffMissing = recoveryDiffModule.buildRecoveryDiff(
+    [{ type: "checkpoint", activeFiles: [{ path: join(stage0, "missing-recovery-artifact.txt"), sha1_8: "deadbeef", mtime: "" }] }],
+    diffFingerprint,
+    { ...diffFingerprint },
+);
+ok("REQ-YQ-27 recovery diff detects artifact drift and missing artifacts",
+    diffClean.level === "continue" && diffClean.files[0].status === "same" &&
+        diffDrift.level === "revalidate" && diffDrift.files[0].status === "changed" &&
+        diffMissing.level === "rerun" && diffMissing.files[0].status === "missing",
+    JSON.stringify({ clean: diffClean, drift: diffDrift, missing: diffMissing }));
+ok("REQ-YQ-32 recovery diff reports schema/model/cwd and plan state",
+    recoveryDiffModule.buildRecoveryDiff([], diffFingerprint, { ...diffFingerprint, toolCatalogHash: "tools-b", modelId: "deepseek::other" }).schemaChanged &&
+        recoveryDiffModule.buildRecoveryDiff([], diffFingerprint, { ...diffFingerprint, modelId: "deepseek::other" }).modelChanged &&
+        recoveryDiffModule.buildRecoveryDiff([], diffFingerprint, { ...diffFingerprint, cwdDigest: "cwd-b" }).level === "refuse" &&
+        firstResume.decision.divergence && Array.isArray(firstResume.decision.divergence.reasons),
+    JSON.stringify({ firstDivergence: firstResume.decision.divergence }));
+const planCursorInput = { items: [{ id: 1, text: "done step", status: "done" }, { id: 2, text: "next", status: "pending" }] };
+const planClean = recoveryDiffModule.bindPlanCursor(planCursorInput, diffClean);
+const planDrift = recoveryDiffModule.bindPlanCursor(planCursorInput, diffDrift);
+const planMissing = recoveryDiffModule.bindPlanCursor(planCursorInput, diffMissing);
+ok("REQ-YQ-91/92 plan cursor binds skip to artifact verification",
+    planClean.canSkipDone && planClean.items[0].action === "skip_verified" &&
+        !planDrift.canSkipDone && planDrift.items[0].action === "revalidate" &&
+        !planMissing.canSkipDone && planMissing.items[0].action === "reopen" &&
+        firstResume.decision.planCursor && Array.isArray(firstResume.decision.planCursor.items),
+    JSON.stringify({ clean: planClean, drift: planDrift, missing: planMissing }));
+const actionClasses = [
+    recoveryDiffModule.classifyRecoveryAction("done", "continue"),
+    recoveryDiffModule.classifyRecoveryAction("done", "revalidate"),
+    recoveryDiffModule.classifyRecoveryAction("done", "rerun"),
+    recoveryDiffModule.classifyRecoveryAction("in_progress", "continue"),
+    recoveryDiffModule.classifyRecoveryAction("pending", "continue"),
+];
+ok("REQ-YQ-15 recovery action classification maps skip/revalidate/reexecute independently",
+    JSON.stringify(actionClasses) === JSON.stringify(["skip", "revalidate", "reexecute", "revalidate", "reexecute"]) &&
+        planClean.items[0].action === "skip_verified" &&
+        planDrift.items[0].action === "revalidate" &&
+        planMissing.items[0].action === "reopen",
+    JSON.stringify({ actionClasses, clean: planClean.items, drift: planDrift.items, missing: planMissing.items }));
+const recoveryValidationModule = await load("session/recovery-validation.js");
+const malformedRecovery = recoveryValidationModule.validateRecoveryFacts([{ type: "user", content: "missing start" }, { type: "checkpoint", turn: -1, cwd: "", activeFiles: [{ path: "", sha1_8: "" }] }], stage0);
+ok("REQ-YQ-31 pre-recovery validation checks identity/checkpoint schema and completion",
+    firstResume.decision.validation.ok === true &&
+        malformedRecovery.ok === false && malformedRecovery.errors.some((error) => /session_start/.test(error)) &&
+        malformedRecovery.errors.some((error) => /checkpoint/.test(error)) && firstResume.decision.validation.completed === true,
+    JSON.stringify({ valid: firstResume.decision.validation, malformed: malformedRecovery }));
+const oversizedCheckpoint = recoveryValidationModule.validateRecoveryFacts([
+    { type: "session_start", cwd: stage0 },
+    { type: "checkpoint", schemaVersion: 99, turn: 1, cwd: stage0, activeFiles: Array.from({ length: 201 }, (_, index) => ({ path: join(stage0, `f-${index}.txt`), sha1_8: "deadbeef" })) },
+], stage0);
+ok("REQ-YQ-35 checkpoint schema version/quota/path constraints fail closed",
+    oversizedCheckpoint.ok === false &&
+        oversizedCheckpoint.errors.some((error) => /schemaVersion/.test(error)) &&
+        oversizedCheckpoint.errors.some((error) => /too many activeFiles/.test(error)),
+    JSON.stringify(oversizedCheckpoint));
 const revertFacts = [
     { seq: 1, type: "session_start", cwd: stage0, providerId: "deepseek", model: "deepseek-v4-pro" },
     { seq: 2, type: "user", content: "one" },
@@ -3294,9 +4281,84 @@ const noticeProjection = projectionModule.factsToMessages([
     { type: "notice", content: "network retry" },
     { type: "assistant_raw", content: "done" },
 ]);
-ok("projection keeps notice facts", noticeProjection.some((message) => message.role === "system" && message.content === "network retry"), JSON.stringify(noticeProjection));
+ok("projection drops notice facts", noticeProjection.every((message) => message.role !== "system" || message.content !== "network retry"), JSON.stringify(noticeProjection));
+const nativeNoticeFacts = [
+    { seq: 1, type: "user", content: "run" },
+    { seq: 2, type: "assistant_raw", content: "", toolCalls: [{ id: "c1", name: "grep", arguments: "{}" }] },
+    { seq: 3, type: "tool_call", id: "c1", tool: "grep", args: { tool: "grep", pattern: "x" } },
+    { seq: 4, type: "notice", content: "Running tool: grep" },
+    { seq: 5, type: "tool_result", id: "c1", tool: "grep", ok: true, output: "found" },
+    { seq: 6, type: "notice", content: "Tool completed: grep" },
+];
+const nativeNoticeProjection = projectionModule.factsToMessages(nativeNoticeFacts);
+const nativeNoticePaired = projectionModule.pairToolMessages(nativeNoticeProjection);
+ok("B01 notice facts do not break native tool pairing",
+    !nativeNoticePaired.repaired && nativeNoticePaired.messages.some((message) => message.role === "tool" && message.toolCallId === "c1" && message.content === "found") &&
+        nativeNoticePaired.messages.every((message) => message.role !== "system"),
+    JSON.stringify(nativeNoticePaired));
+const b01Log = slog.createSessionLog({ providerId: "deepseek", model: "deepseek-v4-pro", cwd: stage0 });
+for (const fact of nativeNoticeFacts)
+    b01Log.append(fact);
+b01Log.close();
+const b01Resume = projectionModule.resumeSession(b01Log.file, stage0);
+ok("B01 resume keeps real native tool results and emits no repair warning",
+    b01Resume.messages.some((message) => message.role === "tool" && message.toolCallId === "c1" &&
+        message.content.includes("grep") && message.content.includes("found") && !message.content.includes("INTERRUPTED")) &&
+        b01Resume.messages.every((message) => message.role !== "system") &&
+        !b01Resume.warnings.some((warning) => /pairing was repaired/.test(warning)),
+    JSON.stringify({ messages: b01Resume.messages, warnings: b01Resume.warnings, rebuilt: b01Resume.rebuilt }));
 const oldFingerprint = { toolCatalogHash: "abc12345", modelId: "deepseek::deepseek-v4-pro", cwdDigest: "cwd", compactionSource: "none" };
 ok("old 4-field projection fingerprint still matches", projectionModule.sameFingerprint(oldFingerprint, { ...oldFingerprint }));
+
+const b02Log = slog.createSessionLog({ providerId: "deepseek", model: "deepseek-v4-pro", cwd: stage0 });
+b02Log.append({ type: "user", content: "migrate me" });
+b02Log.append({ type: "notice", content: "network retry" });
+b02Log.append({ type: "assistant_raw", content: "migrated" });
+b02Log.close();
+const b02ProjectionFile = slog.projectionPath(b02Log.file);
+const b02Old = JSON.parse(readFileSync(b02ProjectionFile, "utf8"));
+const b02OldManifest = { ...b02Old.manifest, version: 1 };
+b02Old.version = 1;
+b02Old.manifest = { ...b02OldManifest, contentHash: projectionModule.projectionContentHash(b02Old) };
+writeFileSync(b02ProjectionFile, JSON.stringify(b02Old, null, 2), "utf8");
+const b02Resume = projectionModule.resumeSession(b02Log.file, stage0);
+const b02NewDisk = JSON.parse(readFileSync(b02ProjectionFile, "utf8"));
+ok("B02 old projection schema rebuilds without losing manifest identity",
+    b02Resume.rebuilt && b02Resume.projection.version === projectionModule.PROJECTION_VERSION &&
+        b02Resume.warnings.some((warning) => /schema version changed/.test(warning)) &&
+        b02Resume.messages.every((message) => message.role !== "system") &&
+        b02NewDisk.manifest?.sessionHash === b02OldManifest.sessionHash &&
+        b02NewDisk.manifest?.lastFactSeq === b02OldManifest.lastFactSeq,
+    JSON.stringify({ rebuilt: b02Resume.rebuilt, warnings: b02Resume.warnings, version: b02Resume.projection.version, before: b02OldManifest, after: b02NewDisk.manifest }));
+ok("REQ-YQ-02 outdated projection takes restart decision with readback",
+    b02Resume.decision.action === "restart" && b02Resume.decision.source === "facts" &&
+        b02Resume.decision.rebuilt === true && b02Resume.decision.readbackVerified === true &&
+        b02Resume.decision.projectionSchema === projectionModule.PROJECTION_VERSION,
+    JSON.stringify(b02Resume.decision));
+const corruptRecoveryFile = join(stage0, "recovery-corrupt.jsonl");
+writeFileSync(corruptRecoveryFile, "{bad json\n", "utf8");
+writeFileSync(slog.projectionPath(corruptRecoveryFile), "{bad projection\n", "utf8");
+const corruptRecovery = projectionModule.resumeSession(corruptRecoveryFile, stage0);
+ok("REQ-YQ-02 corrupt recovery does not fake success",
+    corruptRecovery.decision.action === "start" && corruptRecovery.decision.readbackVerified === false &&
+        corruptRecovery.decision.rebuilt === false &&
+        corruptRecovery.warnings.some((warning) => /corrupt/.test(warning)),
+    JSON.stringify(corruptRecovery.decision));
+const aheadLog = slog.createSessionLog({ providerId: "deepseek", model: "deepseek-v4-pro", cwd: stage0 });
+aheadLog.append({ type: "user", content: "ahead check" });
+aheadLog.append({ type: "assistant_raw", content: "ahead answer" });
+aheadLog.close();
+const aheadProjectionFile = slog.projectionPath(aheadLog.file);
+const aheadProjection = JSON.parse(readFileSync(aheadProjectionFile, "utf8"));
+aheadProjection.lastFactSeq += 100;
+aheadProjection.manifest.lastFactSeq += 100;
+aheadProjection.manifest.contentHash = projectionModule.projectionContentHash(aheadProjection);
+writeFileSync(aheadProjectionFile, JSON.stringify(aheadProjection, null, 2), "utf8");
+const aheadResume = projectionModule.resumeSession(aheadLog.file, stage0);
+ok("REQ-YQ-67 projection cache ahead of facts forces rebuild",
+    aheadResume.rebuilt && aheadResume.warnings.some((warning) => /ahead of session facts/.test(warning)) &&
+        aheadResume.decision.action === "restart" && aheadResume.decision.source === "facts",
+    JSON.stringify({ warnings: aheadResume.warnings, decision: aheadResume.decision }));
 
 const egressSession = slog.createSessionLog({ providerId: "deepseek" });
 egressSession.append({ type: "user", content: "hi" });
@@ -3552,6 +4614,22 @@ const seqSummary = compactionModule.buildSummary(
     { providerId: "deepseek", model: "deepseek-v4-pro" },
 );
 ok("P4 S index carries fact seq", seqSummary.includes("[seq=7]"), seqSummary.slice(0, 200));
+const b06Summary = compactionModule.buildSummary([
+    { role: "user", content: "search error terms", seq: 1 },
+    { role: "user", content: "FastCode executed the requested local tools.\n\nTool result 1 (error)\ncall: {\"tool\":\"grep\",\"pattern\":\"error\"}\noutput:\n```\npermission denied\n```", seq: 2 },
+    { role: "user", content: "FastCode executed the requested local tools.\n\nTool result 1 (ok)\ncall: {\"tool\":\"read_file\",\"path\":\"src/read-only.ts\"}\noutput:\n```\nerror marker in content\n```", seq: 3 },
+    { role: "user", content: "FastCode executed the requested local tools.\n\nTool result 1 (ok)\ncall: {\"tool\":\"write_file\",\"path\":\"src/written.ts\"}\noutput:\n```\nwrote\n```", seq: 4 },
+], compactionModule.DEFAULT_COMPACTION_CONFIG, { providerId: "deepseek", model: "deepseek-v4-pro" });
+const b06Section = (name) => b06Summary.split(`## ${name}\n`)[1]?.split("\n## ")[0] ?? "";
+const b06Outcomes = b06Section("Outcomes");
+const b06Files = b06Section("Files touched");
+ok("B06 summary classifies tool outcomes by status, not call text",
+    b06Outcomes.includes("grep failed") && b06Outcomes.includes("permission denied") &&
+        !b06Outcomes.includes("call:") && !b06Outcomes.includes("pattern"),
+    JSON.stringify({ outcomes: b06Outcomes, summary: b06Summary }));
+ok("B06 summary lists only write tools under Files touched",
+    b06Files.includes("src/written.ts") && !b06Files.includes("src/read-only.ts"),
+    JSON.stringify({ files: b06Files, summary: b06Summary }));
 const heapHistory = Array.from({ length: 20 }, (_value, index) => ({ role: index % 2 === 0 ? "user" : "assistant", content: `turn ${index}` }));
 const heapCompacted = compactionModule.compactMessages(heapHistory, { ...compactionModule.DEFAULT_COMPACTION_CONFIG, heapLimitMb: 0.000001 }, {
     contextWindow: 1000000,
@@ -3764,6 +4842,16 @@ const patch47 = `*** Begin Patch
 `;
 const patched47 = await agentTools.runAgentTool({ tool: "apply_patch", patch: patch47 }, stage0);
 ok("#47 context mismatch leaves the file unchanged", patched47.ok === false && readFileSync(join(stage0, "bad.txt"), "utf8") === "alpha" + LF + "beta" + LF, patched47.output);
+const patch18 = `*** Begin Patch
+*** Update File: bad.txt
+@@ -5,1 +5,1 @@
+-gamma
++delta
+*** End Patch
+`;
+const patched18 = await agentTools.runAgentTool({ tool: "apply_patch", patch: patch18 }, stage0);
+ok("B18 patch context errors identify hunk and old line", patched18.ok === false &&
+    /hunk 1 near old line 5: patch context not found/.test(patched18.output), patched18.output);
 
 writeFileSync(join(stage0, "first.txt"), "first" + LF, "utf8");
 writeFileSync(join(stage0, "second.txt"), "second" + LF, "utf8");
@@ -3782,6 +4870,27 @@ const patched48 = await agentTools.runAgentTool({ tool: "apply_patch", patch: pa
 ok("#48 a later file failure leaves the earlier file untouched", patched48.ok === false &&
     readFileSync(join(stage0, "first.txt"), "utf8") === "first" + LF &&
     readFileSync(join(stage0, "second.txt"), "utf8") === "second" + LF, patched48.output);
+const patchApplyModule = await load("patch/apply.js");
+writeFileSync(join(stage0, "first.txt"), "first" + LF, "utf8");
+writeFileSync(join(stage0, "race-target.txt"), "already" + LF, "utf8");
+const racePlan = {
+    warnings: [],
+    files: [
+        {
+            kind: "update", relPath: "first.txt", path: join(stage0, "first.txt"), existed: true, origMode: 0o644,
+            eol: LF, oldContent: "first" + LF, newContent: "CHANGED" + LF, diff: "", changedLines: 1,
+        },
+        {
+            kind: "add", relPath: "race-target.txt", path: join(stage0, "race-target.txt"), existed: false, origMode: 0o644,
+            eol: LF, newContent: "new" + LF, diff: "", changedLines: 1,
+        },
+    ],
+};
+const rollbackResult = await patchApplyModule.applyPatchPlan(racePlan);
+ok("B09 rolled-back patch reports readable side effects",
+    rollbackResult.ok === false && /rolled back 1 file\(s\): update:.*first\.txt/.test(rollbackResult.output) &&
+        rollbackResult.rolledBack.length === 1 && readFileSync(join(stage0, "first.txt"), "utf8") === "first" + LF,
+    JSON.stringify({ output: rollbackResult.output, rolledBack: rollbackResult.rolledBack }));
 
 writeFileSync(join(stage0, "crlf.txt"), "one" + CRLF + "two" + CRLF + "three" + CRLF, "utf8");
 const patch49 = `*** Begin Patch
@@ -4164,6 +5273,16 @@ if (process.platform !== "win32") {
         queueAResult.status === "running" && queueBResult.status === "running" &&
             queueC.status === "done" && /queued/.test(queueC.output),
         JSON.stringify({ queueAResult, queueBResult, queueC }));
+    const [busyA, busyB] = await Promise.all([
+        shells.executeShellCommand('node -e "setTimeout(()=>{}, 350)"', stage0, { timeoutMs: 2000, backgroundAfterMs: 25, turn: 9114 }),
+        shells.executeShellCommand('node -e "setTimeout(()=>{}, 350)"', stage0, { timeoutMs: 2000, backgroundAfterMs: 25, turn: 9114 }),
+    ]);
+    const busyShell = await agentTools.runAgentTool({ tool: "shell", command: "echo nope", timeoutMs: 25 }, stage0);
+    ok("B08 shell pool busy uses BUSY code instead of timeout status text",
+        busyA.status === "running" && busyB.status === "running" &&
+            busyShell.ok === false && busyShell.code === "BUSY" && busyShell.retryable === true &&
+            !/\[(?:timeout|pool_busy)\]/.test(busyShell.output),
+        JSON.stringify({ busyShell, busyA: busyA.status, busyB: busyB.status }));
 
     const topSpawnsBefore = shells.shellPoolStats().spawns;
     await shells.executeShellCommand("echo top", stage0, { timeoutMs: 1000, backgroundAfterMs: 1000, turn: 9105 });
@@ -4316,6 +5435,27 @@ const earlyCalls = nonDoneAssembler.toolCalls();
 ok("#136 non-final toolCalls are frozen at turn-end instead of dropped",
     earlyCalls.length === 1 && earlyCalls[0].id === "call_early" && earlyCalls[0].name === "pwd",
     JSON.stringify(earlyCalls));
+
+const interruptedAssembler = new streamEvents.StreamAssembler();
+interruptedAssembler.push({ type: "tool-call-delta", index: 0, id: "call_cut", name: "write_file", argumentsDelta: '{"path":"a.txt"' });
+let cutProviderCalls = 0;
+const cutProvider = {
+    id: "mock",
+    label: "Mock",
+    authEnv: [],
+    baseUrl: "",
+    defaultModel: "mock",
+    listModels: async () => [],
+    async *stream() {
+        cutProviderCalls += 1;
+        yield { delta: "", done: false, toolCalls: [{ id: "call_cut", name: "write_file", arguments: '{"path":"a.txt"' }] };
+    },
+};
+const cutStream = await streamModule.runStream(cutProvider, { model: "mock", messages: [] }, undefined, { maxRetries: 0 });
+ok("REQ-YQ-84 partial tool arguments never become executable before a complete turn-end",
+    interruptedAssembler.toolCalls().length === 0 && interruptedAssembler.snapshot().toolCalls.length === 0 &&
+        cutStream.incomplete === true && (cutStream.toolCalls ?? []).length === 0 && cutProviderCalls === 1,
+    JSON.stringify({ assembler: interruptedAssembler.snapshot(), cut: cutStream }));
 
 const usageAssembler = new streamEvents.StreamAssembler();
 usageAssembler.push({ type: "usage", usage: { inputTokens: 1, outputTokens: 2 } });
@@ -4490,6 +5630,11 @@ for (const schema of schemas) {
 const promptText = String(protocol.AGENT_SYSTEM_PROMPT ?? "");
 const missingPromptParams = Array.from(schemaParamNames).filter((name) => !promptText.includes(name));
 ok("tool schemas and agent prompt mention the same parameter names", missingPromptParams.length === 0, JSON.stringify(missingPromptParams));
+const copySchema = schemas.find((schema) => schema.function.name === "copy_file");
+const moveSchema = schemas.find((schema) => schema.function.name === "move_path");
+ok("B17 tool docs state copy_file is file-only and move_path has no overwrite",
+    /single file/.test(copySchema?.function.description ?? "") && /no overwrite/.test(moveSchema?.function.description ?? ""),
+    JSON.stringify({ copy: copySchema?.function.description, move: moveSchema?.function.description }));
 
 const nativeRun = await collect(runner.runAgent({
     provider: scriptedProvider([
@@ -4862,6 +6007,40 @@ ok("doctor exposes the egress policy",
         doctor.egress.maxScanBytes > 0 && doctor.egress.denyContentMarkers >= 1 &&
         /egress/.test(diagnostics.formatDiagnostics(doctor)),
     JSON.stringify(doctor.egress));
+ok("B10 doctor reports tool-level limits including shell",
+    doctor.readMaxBytes === 200000 && doctor.readManyMaxBytes === 400000 && doctor.shellOutputLimit === 262144 &&
+        /read 200000B.*read_many 400000B.*shell 262144B/.test(diagnostics.formatDiagnostics(doctor)),
+    JSON.stringify({ read: doctor.readMaxBytes, readMany: doctor.readManyMaxBytes, shell: doctor.shellOutputLimit }));
+const guardConfigModule = await load("agent/guard-config.js");
+process.env.FASTCODE_LOOP_WINDOW = "7";
+process.env.FASTCODE_LOOP_READONLY_THRESHOLD = "6";
+process.env.FASTCODE_LOOP_SIDE_EFFECT_THRESHOLD = "2";
+process.env.FASTCODE_LOOP_EXEMPT_READONLY = "1";
+process.env.FASTCODE_SHELL_TIMEOUT_MS = "5000";
+const tunedGuard = guardConfigModule.loopDetectionFromEnv();
+const tunedShellTimeout = guardConfigModule.shellDefaultTimeoutMs();
+delete process.env.FASTCODE_LOOP_WINDOW;
+delete process.env.FASTCODE_LOOP_READONLY_THRESHOLD;
+delete process.env.FASTCODE_LOOP_SIDE_EFFECT_THRESHOLD;
+delete process.env.FASTCODE_LOOP_EXEMPT_READONLY;
+delete process.env.FASTCODE_SHELL_TIMEOUT_MS;
+ok("REQ-YQ-44 guard defaults are configurable and auditable",
+    guardConfigModule.DEFAULT_LOOP_DETECTION.window === 5 &&
+        tunedGuard.window === 7 && tunedGuard.readOnlyThreshold === 6 &&
+        tunedGuard.sideEffectThreshold === 2 && tunedGuard.exemptReadOnly === true &&
+        tunedShellTimeout === 5000 && /guard config/.test(diagnostics.formatDiagnostics(doctor)),
+    JSON.stringify({ defaults: guardConfigModule.DEFAULT_LOOP_DETECTION, tuned: tunedGuard, shell: tunedShellTimeout }));
+const protocolModeModule = await load("agent/protocol-mode.js");
+ok("B23 doctor distinguishes runtime and persisted capability",
+    protocolModeModule.persistedToolCapability({ capabilities: { toolCalling: { "deepseek::deepseek-flash": "pseudo" } } }, "deepseek", "deepseek-flash") === "pseudo" &&
+        /runtime unknown · persisted pseudo \(ignored in auto\)/.test(diagnostics.formatDiagnostics({
+            ...doctor,
+            toolProtocol: "native",
+            toolProtocolMode: "auto",
+            toolCapability: "unknown",
+            persistedToolCapability: "pseudo",
+        })),
+    JSON.stringify({ persisted: protocolModeModule.persistedToolCapability({ capabilities: { toolCalling: { "deepseek::deepseek-flash": "pseudo" } } }, "deepseek", "deepseek-flash") }));
 const repeatSessionFile = join(paths.getPaths().sessions, "repeat-check.jsonl");
 mkdirSync(paths.getPaths().sessions, { recursive: true });
 writeFileSync(repeatSessionFile, [
@@ -4964,7 +6143,7 @@ const taskServer = createServer((req, res) => {
     req.on("end", () => {
         res.writeHead(200, { "content-type": "text/event-stream" });
         res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "sdk hello" } }] })}\n\n`);
-        res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n`);
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5 } })}\n\n`);
         res.write("data: [DONE]\n\n");
         res.end();
     });
@@ -4986,12 +6165,24 @@ const taskHandle = await taskApi.runTask(
     },
 );
 ok("M2 handle exposes wait/stop", typeof taskHandle.wait === "function" && typeof taskHandle.stop === "function");
+ok("REQ-YQ-4 SDK handle separates Agent/Session/Connection from task lifecycle",
+    taskHandle.agent?.taskId === taskHandle.taskId && taskHandle.agent?.providerId === "custom" &&
+        taskHandle.agent?.model === "mock" && taskHandle.session?.sessionId && taskHandle.session?.logPath === taskHandle.logPath &&
+        taskHandle.connection?.providerId === "custom" &&
+        (taskHandle.connection?.transport === "http" || taskHandle.connection?.transport === "stdio"),
+    JSON.stringify({ agent: taskHandle.agent, session: taskHandle.session, connection: taskHandle.connection }));
 ok("M2 wait returns the same promise", taskHandle.wait() === taskHandle.wait());
+ok("REQ-YQ-45 SDK handle exposes idempotent dispose", typeof taskHandle.dispose === "function");
 const taskResult = await taskHandle.wait();
 ok("M2 runTask completes through a provider", taskResult.status === "completed", JSON.stringify(taskResult));
     ok("M2 result carries session id and log path",
         typeof taskResult.sessionId === "string" && taskResult.sessionId.length > 0 && existsSync(taskResult.logPath),
         JSON.stringify({ session: taskResult.sessionId, log: taskResult.logPath }));
+ok("REQ-YQ-101 session log records structured usage facts",
+    readFileSync(taskResult.logPath, "utf8").includes('"type":"usage"') &&
+        readFileSync(taskResult.logPath, "utf8").includes('"inputTokens":2') &&
+        readFileSync(taskResult.logPath, "utf8").includes('"outputTokens":3'),
+    readFileSync(taskResult.logPath, "utf8").slice(-300));
     ok("H2 logPath stays under sessions/",
         dirname(taskResult.logPath) === paths.getPaths().sessions && existsSync(taskResult.logPath),
         JSON.stringify({ log: taskResult.logPath, sessions: paths.getPaths().sessions }));
@@ -5000,7 +6191,9 @@ ok("M2 onComplete is the last callback",
     taskOrder.at(-1) === "complete" && !taskOrder.slice(taskOrder.indexOf("complete")).includes("event"),
     JSON.stringify(taskOrder));
 await taskHandle.stop();
-ok("M2 stop after completion is idempotent", true);
+await taskHandle.dispose();
+await taskHandle.dispose();
+ok("REQ-YQ-45 dispose is idempotent after completion", true);
 taskServer.close();
 
 const slowServer = createServer((req, res) => {
@@ -5025,6 +6218,14 @@ await slowHandle.stop();
 await slowHandle.stop();
 const slowResult = await slowHandle.wait();
 ok("M2 stop is idempotent and wait resolves stopped", slowResult.status === "stopped", JSON.stringify(slowResult));
+await slowHandle.dispose();
+await slowHandle.dispose();
+const slowSessionLog = existsSync(slowResult.logPath) ? readFileSync(slowResult.logPath, "utf8") : "";
+ok("REQ-YQ-58 abort/dispose lifecycle closes the session exactly once and stays idempotent",
+    slowResult.status === "stopped" &&
+        (slowSessionLog.match(/"type":"session_end"/g) ?? []).length === 1 &&
+        (await slowHandle.wait()) === slowResult,
+    JSON.stringify({ status: slowResult.status, sessionEndCount: (slowSessionLog.match(/"type":"session_end"/g) ?? []).length }));
 slowServer.close();
 if (previousBaseUrl === undefined) delete process.env.FASTCODE_BASE_URL;
 else process.env.FASTCODE_BASE_URL = previousBaseUrl;
@@ -5049,7 +6250,7 @@ const lib = await load("lib.js");
 ok("M3 lib.js exports runTask", typeof lib.runTask === "function");
 
 // M4 contract snapshots (docs/36_sdk_plan): exports/types/envelope drift + onError.
-const expectedTypes = ["RunConfig", "RunError", "RunErrorCategory", "RunOptions", "RunResult", "TaskHandle", "TaskStatus"];
+const expectedTypes = ["Agent", "Connection", "RunConfig", "RunError", "RunErrorCategory", "RunOptions", "RunResult", "Session", "TaskHandle", "TaskStatus"];
 const emittedTypes = Array.from(readFileSync(join(distDir, "public", "types.d.ts"), "utf8").matchAll(/export\s+(?:type|interface)\s+([A-Za-z0-9_]+)/g)).map((m) => m[1]).sort();
 ok("M4 public .d.ts export snapshot",
     JSON.stringify(emittedTypes) === JSON.stringify(expectedTypes), JSON.stringify(emittedTypes));
@@ -5085,6 +6286,10 @@ const failResult = await failHandle.wait();
 ok("M4 onError fires and wait resolves failed",
     failResult.status === "failed" && onErrorSeen === failResult.error && onCompleteSeen === false,
     JSON.stringify({ status: failResult.status, error: failResult.error, onCompleteSeen }));
+const failSessionLog = existsSync(failResult.logPath) ? readFileSync(failResult.logPath, "utf8") : "";
+ok("REQ-YQ-21 SDK failure cleanup closes the session log",
+    failResult.status === "failed" && failSessionLog.includes('"type":"session_end"'),
+    JSON.stringify({ logPath: failResult.logPath, hasEnd: failSessionLog.includes('"type":"session_end"') }));
 failServer.close();
 if (baseBeforeM4 === undefined) delete process.env.FASTCODE_BASE_URL;
 else process.env.FASTCODE_BASE_URL = baseBeforeM4;

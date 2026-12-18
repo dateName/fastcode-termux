@@ -1,12 +1,20 @@
 import { createReadStream } from "node:fs";
 import { open, readdir, stat } from "node:fs/promises";
-import { basename, extname, join, relative } from "node:path";
+import { basename, extname, join, relative, sep } from "node:path";
 import readline from "node:readline";
 import { createIgnore, isBinaryName } from "../ignore.js";
 import { globSafetyError, regexSafetyError } from "../../lib/glob.js";
 import { createOutputBuffer } from "../limits.js";
 export { globSafetyError };
 import { allowedRoots, isInsideAny, realpathOf, sandboxPath } from "./paths.js";
+
+export interface ReadManyFile {
+    path: string;
+    status: "complete" | "partial" | "skipped" | "not_run";
+    returnedBytes: number;
+    totalBytes?: number;
+    reason?: string;
+}
 
 export interface ReadManyResult {
     text: string;
@@ -15,18 +23,23 @@ export interface ReadManyResult {
     returnedBytes: number;
     filesRead: number;
     filesSkipped: number;
+    files: ReadManyFile[];
 }
 
 export async function readManyResult(cwd: string, paths: string[], maxBytes = readManyMaxBytes()): Promise<ReadManyResult> {
     const blocks: string[] = [];
+    const files: ReadManyFile[] = [];
     let used = 0;
     let totalBytes = 0;
     let filesRead = 0;
     let filesSkipped = 0;
     let truncated = false;
+    const statusUpperBound = Buffer.byteLength(`[read_many status: ${paths.map((path) => `${path}=not_run (byte budget exhausted)`).join("; ")}]`, "utf8") + 2;
+    const statusReserve = Math.min(Math.floor(maxBytes / 2), statusUpperBound);
+    const contentLimit = Math.max(0, maxBytes - statusReserve);
     const pushBlock = (block: string): boolean => {
         const separator = blocks.length > 0 ? 2 : 0;
-        const remaining = Math.max(0, maxBytes - used);
+        const remaining = Math.max(0, contentLimit - used);
         const blockBytes = Buffer.byteLength(block, "utf8");
         if (separator + blockBytes <= remaining) {
             blocks.push(block);
@@ -37,7 +50,7 @@ export async function readManyResult(cwd: string, paths: string[], maxBytes = re
             truncated = true;
             return false;
         }
-        const marker = `\n[... read_many budget exhausted at ${maxBytes} bytes ...]`;
+        const marker = `\n[... read_many budget exhausted at ${contentLimit} bytes ...]`;
         const markerBytes = Buffer.byteLength(marker, "utf8");
         const room = Math.max(0, remaining - separator);
         const clipped = clipUtf8ToBytes(block, Math.max(0, room - markerBytes));
@@ -49,24 +62,37 @@ export async function readManyResult(cwd: string, paths: string[], maxBytes = re
         truncated = true;
         return false;
     };
-    for (const path of paths) {
-        if (used >= maxBytes) {
-            truncated = true;
+    const markNotRun = (start: number, reason: string): void => {
+        for (let index = start; index < paths.length; index += 1) {
+            files.push({ path: paths[index], status: "not_run", returnedBytes: 0, reason });
+            filesSkipped += 1;
+        }
+        truncated = true;
+    };
+    for (let index = 0; index < paths.length; index += 1) {
+        const path = paths[index];
+        if (used >= contentLimit) {
+            markNotRun(index, `byte budget exhausted (${maxBytes} bytes)`);
             break;
         }
         let file: string;
         let result: Awaited<ReturnType<typeof readTextFileResult>>;
         try {
             file = sandboxPath(cwd, path);
-            result = await readTextFileResult(file, maxBytes - used);
+            result = await readTextFileResult(file, contentLimit - used);
         }
         catch (err: any) {
             if (err?.code === "ABORTED")
                 throw err;
             const detail = String(err?.message ?? err).slice(0, 300);
             const block = `### ${path}\n[skipped: ${detail}]`;
-            if (!pushBlock(block))
+            if (!pushBlock(block)) {
+                files.push({ path, status: "skipped", returnedBytes: 0, reason: detail });
+                filesSkipped += 1;
+                markNotRun(index + 1, "byte budget exhausted while reporting a skipped file");
                 break;
+            }
+            files.push({ path, status: "skipped", returnedBytes: 0, reason: detail });
             filesSkipped += 1;
             truncated = true;
             continue;
@@ -74,16 +100,39 @@ export async function readManyResult(cwd: string, paths: string[], maxBytes = re
         totalBytes += result.totalBytes;
         const block = `### ${file}\n${result.text}`;
         if (!pushBlock(block)) {
+            files.push({ path, status: "partial", returnedBytes: Math.min(result.returnedBytes, Math.max(0, contentLimit - used)), totalBytes: result.totalBytes, reason: "byte budget exhausted" });
             filesRead += 1;
+            markNotRun(index + 1, "byte budget exhausted");
             break;
         }
         filesRead += 1;
+        files.push({
+            path,
+            status: result.truncated ? "partial" : "complete",
+            returnedBytes: result.returnedBytes,
+            totalBytes: result.totalBytes,
+            ...(result.truncated ? { reason: "byte budget exhausted" } : {}),
+        });
         if (result.truncated)
             truncated = true;
     }
-    filesSkipped += Math.max(0, paths.length - filesRead - filesSkipped);
+    if (files.length < paths.length)
+        markNotRun(files.length, "not processed");
     if (filesSkipped > 0)
         truncated = true;
+    const nonComplete = files.filter((entry) => entry.status !== "complete");
+    if (nonComplete.length > 0) {
+        const status = `[read_many status: ${files.map((entry) => `${entry.path}=${entry.status}${entry.reason ? ` (${entry.reason})` : ""}`).join("; ")}]`;
+        const separator = blocks.length > 0 ? 2 : 0;
+        const room = Math.max(0, maxBytes - used - separator);
+        if (room > 0) {
+            const clipped = clipUtf8ToBytes(status, room);
+            if (clipped) {
+                blocks.push(clipped);
+                used += separator + Buffer.byteLength(clipped, "utf8");
+            }
+        }
+    }
     const text = blocks.join("\n\n");
     return {
         text,
@@ -92,6 +141,7 @@ export async function readManyResult(cwd: string, paths: string[], maxBytes = re
         returnedBytes: Buffer.byteLength(text, "utf8"),
         filesRead,
         filesSkipped,
+        files,
     };
 }
 
@@ -105,37 +155,56 @@ const CODE_EXT = new Set([
     ".sh", ".lua", ".ex", ".exs", ".dart", ".vue", ".svelte",
 ]);
 
-export async function listFiles(sandbox: string, root: string, maxDepth: number, detail: boolean): Promise<string> {
+export async function listFiles(sandbox: string, root: string, maxDepth: number, detail: boolean, maxVisited = 5000): Promise<string> {
     const out = createOutputBuffer();
-    const ignore = createIgnore(sandbox);
-    if (detail) {
-        await walkWithin(sandbox, root, maxDepth, async (file, info) => {
+    const entries = new Map<string, { dir: boolean; size: number }>();
+    const walk = await walkWithin(sandbox, root, maxDepth, async (file, info) => {
+        if (detail) {
             out.line((info.isDirectory() ? "dir " : "file") + " " + file);
             return !out.full;
-        });
+        }
+        const rel = relative(root, file) || ".";
+        entries.set(rel, { dir: Boolean(info.isDirectory()), size: Number(info.size ?? 0) });
+        return true;
+    }, { maxVisited });
+    if (detail) {
+        if (walk.truncated || out.full)
+            out.line(`[... list_files truncated after ${walk.visited} entries; maxVisited=${maxVisited} ...]`);
         return out.value();
     }
-    async function visitDir(dir: string, depth: number, label: string): Promise<void> {
-        let entries;
-        try {
-            entries = await readdir(dir, { withFileTypes: true });
-        }
-        catch {
-            out.line(`${indent(depth)}${label}/  (unreadable)`);
+    const children = new Map<string, string[]>();
+    for (const rel of entries.keys()) {
+        if (rel === ".")
+            continue;
+        const index = rel.lastIndexOf(sep);
+        const parent = index >= 0 ? rel.slice(0, index) : ".";
+        const list = children.get(parent) ?? [];
+        list.push(rel);
+        children.set(parent, list);
+    }
+    for (const list of children.values()) {
+        list.sort((a, b) => {
+            const left = entries.get(a);
+            const right = entries.get(b);
+            return Number(Boolean(right?.dir)) - Number(Boolean(left?.dir)) || basename(a).localeCompare(basename(b));
+        });
+    }
+    async function render(rel: string, depth: number, label: string): Promise<void> {
+        const node = entries.get(rel);
+        const kids = children.get(rel) ?? [];
+        const dirs = kids.filter((kid) => entries.get(kid)?.dir);
+        const files = kids.filter((kid) => !entries.get(kid)?.dir);
+        if (node && !node.dir) {
+            out.line(`${indent(depth)}${label}  (${formatSize(node.size)})`);
             return;
         }
-        entries = entries.filter((entry) => !ignore.ignored(entry.name, join(dir, entry.name), entry.isDirectory()));
-        entries.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name));
-        const dirs = entries.filter((entry) => entry.isDirectory());
-        const files = entries.filter((entry) => entry.isFile());
         out.line(`${indent(depth)}${label}/  (${files.length} file${files.length === 1 ? "" : "s"}, ${dirs.length} dir${dirs.length === 1 ? "" : "s"})`);
-        for (const entry of files) {
-            const full = join(dir, entry.name);
-            const info = await stat(full).catch(() => undefined);
+        for (const file of files) {
+            const info = entries.get(file);
             if (!info)
                 continue;
-            let line = `${indent(depth + 1)}${entry.name}  (${formatSize(info.size)})`;
-            const symbols = await fileSymbols(full, entry.name, info.size);
+            let line = `${indent(depth + 1)}${basename(file)}  (${formatSize(info.size)})`;
+            const symbols = await fileSymbols(join(root, file), basename(file), info.size);
             if (symbols)
                 line += `  — ${symbols}`;
             out.line(line);
@@ -144,13 +213,15 @@ export async function listFiles(sandbox: string, root: string, maxDepth: number,
         }
         if (depth >= maxDepth)
             return;
-        for (const entry of dirs) {
-            await visitDir(join(dir, entry.name), depth + 1, entry.name);
+        for (const dir of dirs) {
+            await render(dir, depth + 1, basename(dir));
             if (out.full)
                 return;
         }
     }
-    await visitDir(root, 0, basename(root) || ".");
+    await render(".", 0, basename(root) || ".");
+    if (walk.truncated || out.full)
+        out.line(`[... list_files truncated after ${walk.visited} entries; maxVisited=${maxVisited} ...]`);
     return out.value();
 }
 
@@ -197,6 +268,7 @@ export interface GrepOptions {
     context?: number;
     maxResults?: number;
     maxDepth?: number;
+    maxVisited?: number;
     signal?: AbortSignal;
 }
 
@@ -224,7 +296,7 @@ export async function grepFiles(sandbox: string, root: string, options: GrepOpti
     let matchCount = 0;
     let filesScanned = 0;
     let truncated = false;
-    await walkWithin(sandbox, root, options.maxDepth ?? 4, async (file, info) => {
+    const walk = await walkWithin(sandbox, root, options.maxDepth ?? 4, async (file, info) => {
         if (options.signal?.aborted)
             throw Object.assign(new Error("grep aborted"), { code: "ABORTED" });
         if (!info.isFile())
@@ -247,31 +319,42 @@ export async function grepFiles(sandbox: string, root: string, options: GrepOpti
             if (result.binary)
                 return;
             const lines = result.text.split(/\r?\n/);
-            const printed = new Set<number>();
+            const matched: number[] = [];
+            let hitMatchLimit = false;
             for (let index = 0; index < lines.length; index += 1) {
                 if (!re.test(lines[index]))
                     continue;
                 matchCount += 1;
+                matched.push(index);
+                if (matchCount >= maxResults) {
+                    hitMatchLimit = true;
+                    break;
+                }
+            }
+            const matchedSet = new Set(matched);
+            const printed = new Set<number>();
+            for (const index of matched) {
                 const start = Math.max(0, index - context);
                 const end = Math.min(lines.length - 1, index + context);
                 for (let cursor = start; cursor <= end; cursor += 1) {
-                    if (printed.has(cursor) && cursor !== index)
+                    if (printed.has(cursor))
                         continue;
                     printed.add(cursor);
-                    const isMatch = cursor === index;
-                    const shown = clipUtf8ToBytes(lines[cursor], GREP_LINE_MAX_BYTES) === lines[cursor]
+                    const isMatch = matchedSet.has(cursor);
+                    const clipped = clipUtf8ToBytes(lines[cursor], GREP_LINE_MAX_BYTES);
+                    const shown = clipped === lines[cursor]
                         ? lines[cursor]
-                        : clipUtf8ToBytes(lines[cursor], GREP_LINE_MAX_BYTES) + "…";
+                        : clipped + `…[clipped to ${GREP_LINE_MAX_BYTES} bytes]`;
                     out.line(`${file}:${cursor + 1}${isMatch ? ": " : "- "}${shown}`);
                     if (out.full) {
                         truncated = true;
                         return false;
                     }
                 }
-                if (matchCount >= maxResults) {
-                    truncated = true;
-                    return false;
-                }
+            }
+            if (hitMatchLimit) {
+                truncated = true;
+                return false;
             }
         }
         catch (error: any) {
@@ -280,10 +363,14 @@ export async function grepFiles(sandbox: string, root: string, options: GrepOpti
             // Binary or unreadable files are skipped.
         }
         return !out.full;
-    });
-    if (out.full)
+    }, { maxVisited: options.maxVisited });
+    if (out.full || walk.truncated)
         truncated = true;
-    return { text: out.value(), rawText: out.fullValue(), truncated, matchCount, filesScanned };
+    const baseText = out.value();
+    const text = truncated
+        ? `${baseText}${baseText ? "\n" : ""}[... grep truncated: showing ${matchCount} matching line(s) (maxResults=${maxResults}); narrow path/glob or raise maxResults ...]`
+        : baseText;
+    return { text, rawText: out.fullValue(), truncated, matchCount, filesScanned };
 }
 
 function globToRegExp(glob: string): RegExp {
@@ -374,6 +461,7 @@ export interface ReadRangeResult {
     totalBytes: number;
     returnedBytes: number;
     scannedAll: boolean;
+    lineTruncated: boolean;
     binary: boolean;
 }
 
@@ -391,6 +479,7 @@ export async function readFileRange(file: string, offset: number, limit: number,
             totalBytes: info.size,
             returnedBytes: 0,
             scannedAll: true,
+            lineTruncated: false,
             binary: true,
         };
     }
@@ -404,6 +493,7 @@ export async function readFileRange(file: string, offset: number, limit: number,
     let totalBytes = 0;
     let truncated = false;
     let scannedAll = true;
+    let lineTruncated = false;
     let sawRange = false;
     const stream = createReadStream(file, { encoding: "utf8" });
     const lines = readline.createInterface({ input: stream, crlfDelay: Infinity });
@@ -425,6 +515,7 @@ export async function readFileRange(file: string, offset: number, limit: number,
                 if (clipped !== line) {
                     truncated = true;
                     scannedAll = false;
+                    lineTruncated = true;
                     break;
                 }
             }
@@ -450,6 +541,7 @@ export async function readFileRange(file: string, offset: number, limit: number,
         totalBytes: info.size,
         returnedBytes,
         scannedAll,
+        lineTruncated,
         binary: false,
     };
 }
@@ -494,15 +586,24 @@ export function readManyMaxBytes(): number {
     return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 400_000;
 }
 
-async function walkWithin(sandbox: string, root: string, maxDepth: number, visit: (file: string, info: any) => Promise<boolean | void>): Promise<void> {
+interface WalkResult {
+    visited: number;
+    truncated: boolean;
+}
+
+async function walkWithin(sandbox: string, root: string, maxDepth: number, visit: (file: string, info: any) => Promise<boolean | void>, options: { maxVisited?: number } = {}): Promise<WalkResult> {
     const roots = allowedRoots(sandbox).map((entry) => realpathOf(entry)).filter(Boolean) as string[];
     const ignore = createIgnore(sandbox);
-    await walk(root, maxDepth, visit, 0, { roots, visited: 0, maxVisited: 5000, ignore }, []);
+    const state = { roots, visited: 0, maxVisited: Math.max(1, Math.floor(options.maxVisited ?? 5000)), ignore, truncated: false };
+    await walk(root, maxDepth, visit, 0, state, []);
+    return { visited: state.visited, truncated: state.truncated };
 }
 
 async function walk(node: string, maxDepth: number, visit: (file: string, info: any) => Promise<boolean | void>, depth = 0, state: any, chain: string[] = []): Promise<boolean | void> {
-    if (state.visited >= state.maxVisited)
+    if (state.visited >= state.maxVisited) {
+        state.truncated = true;
         return;
+    }
     let info;
     try {
         info = await stat(node);
@@ -545,8 +646,10 @@ async function walk(node: string, maxDepth: number, visit: (file: string, info: 
     for (const entry of entries) {
         if (state.ignore?.ignored(entry.name, join(node, entry.name), entry.isDirectory()))
             continue;
-        if (state.visited >= state.maxVisited)
+        if (state.visited >= state.maxVisited) {
+            state.truncated = true;
             return;
+        }
         try {
             const keepWalking = await walk(join(node, entry.name), maxDepth, visit, depth + 1, state, nextChain);
             if (keepWalking === false)

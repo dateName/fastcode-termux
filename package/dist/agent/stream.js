@@ -1,14 +1,20 @@
 import { IncompleteStreamError, retryStream } from "../lib/net.js";
 import { chunkToStreamEvents, StreamAssembler } from "./stream-events.js";
+import { ReplayGuard } from "./replay-guard.js";
 export async function runStream(provider, req, apiKey, options = {}) {
     const idleTimeoutMs = positive(options.idleTimeoutMs, 60_000);
-    // A non-idempotent backend (for example a CLI that resumes a session or
-    // performs work per spawn) must not replay the turn on a transient error.
+    // A direct stream call is single-attempt unless the caller explicitly
+    // requests bounded retries; non-finite values never become infinite loops.
+    const requestedRetries = options.maxRetries ?? 0;
     const maxRetries = provider.capabilities?.retryable === false
         ? 0
-        : Math.max(0, Math.floor(options.maxRetries ?? 1));
+        : Number.isFinite(requestedRetries) ? Math.max(0, Math.floor(requestedRetries)) : 0;
     let retried = 0;
+    const retryEvents = [];
     const assembler = new StreamAssembler();
+    const replayGuard = options.replayGuard === false || options.replayGuard === undefined
+        ? undefined
+        : new ReplayGuard(options.replayGuard);
     let sawDone = false;
     let suppressPseudoParse = false;
     const send = async function* ({ clientRequestId }) {
@@ -23,24 +29,46 @@ export async function runStream(provider, req, apiKey, options = {}) {
             retries: maxRetries,
             signal: options.signal,
             backoffMs: options.retryBackoffMs,
-            onRetry: () => {
+            onRetry: (error, attempt, delayMs) => {
                 retried += 1;
+                const record = { attempt, delayMs, error: String(error?.message ?? error).slice(0, 200) };
+                retryEvents.push(record);
+                try {
+                    options.onRetry?.(record);
+                }
+                catch {
+                    // Retry notification failures must not change retry behavior.
+                }
             },
             onReset: options.onReset,
         })) {
             // Prefix-safe retry replaces the whole stream; clear the assembly
             // state before applying the replacement chunk.
-            if (chunk.reset)
+            if (chunk.reset) {
                 assembler.reset();
+                replayGuard?.reset();
+            }
             if (chunk.suppressPseudoParse)
                 suppressPseudoParse = true;
+            let effective = chunk;
+            if (replayGuard && chunk.delta) {
+                const decision = replayGuard.push(chunk.delta);
+                if (decision.keepalive)
+                    options.onReplayKeepalive?.();
+                effective = { ...chunk, delta: decision.text };
+            }
+            if (replayGuard && chunk.done) {
+                const flushed = replayGuard.flush();
+                if (flushed)
+                    effective = { ...effective, delta: (effective.delta ?? "") + flushed };
+            }
             // After turn-end nothing may reach onDelta; a malformed provider
             // that appends records after done must not extend the answer.
             if (!assembler.ended) {
-                for (const event of chunkToStreamEvents(chunk))
+                for (const event of chunkToStreamEvents(effective))
                     assembler.push(event);
-                if (chunk.delta)
-                    options.onDelta?.(chunk.delta, assembler.text);
+                if (effective.delta)
+                    options.onDelta?.(effective.delta, assembler.text);
             }
             if (chunk.done)
                 sawDone = true;
@@ -59,6 +87,7 @@ export async function runStream(provider, req, apiKey, options = {}) {
                 warnings: assembler.warnings.length > 0 ? assembler.warnings : undefined,
                 incomplete: true,
                 retried,
+                ...(retryEvents.length > 0 ? { retryEvents } : {}),
             };
         }
         if (err && typeof err === "object" && !err.partialText && partial)
@@ -75,6 +104,7 @@ export async function runStream(provider, req, apiKey, options = {}) {
         warnings: assembled.warnings.length > 0 ? assembled.warnings : undefined,
         incomplete: !sawDone,
         retried,
+        ...(retryEvents.length > 0 ? { retryEvents } : {}),
     };
 }
 async function* attemptChunks(provider, req, apiKey, options) {

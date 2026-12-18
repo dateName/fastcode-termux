@@ -2,12 +2,12 @@ import { spawn } from "node:child_process";
 import parse from "bash-parser";
 import { terminateProcessTree } from "./process-tree.js";
 import { normalizeTimeoutMs } from "./tools/validate.js";
+import { shellDefaultTimeoutMs } from "./guard-config.js";
 // Retained output window per shell job. 256KB keeps one runaway command from
 // feeding a megabyte into the model/history; the runner also enforces its own
 // hard per-message cap.
-const OUTPUT_LIMIT = 256 * 1024;
+export const SHELL_OUTPUT_LIMIT = 256 * 1024;
 const DEFAULT_BACKGROUND_MS = 2000;
-const DEFAULT_TIMEOUT_MS = 120_000;
 export const DEFAULT_SHELL_POOL_SIZE = 2;
 export const MAX_SHELL_POOL_SIZE = 128;
 let poolLimit = DEFAULT_SHELL_POOL_SIZE;
@@ -53,8 +53,8 @@ class ShellJob {
         if (!text)
             return;
         this.output += text;
-        if (this.output.length > OUTPUT_LIMIT) {
-            const over = this.output.length - OUTPUT_LIMIT;
+        if (this.output.length > SHELL_OUTPUT_LIMIT) {
+            const over = this.output.length - SHELL_OUTPUT_LIMIT;
             this.output = this.output.slice(over);
             this.dropped += over;
             this.delivered = Math.max(0, this.delivered - over);
@@ -208,6 +208,7 @@ class ResidentShell {
         const marker = `__FC_END_${job.key}__`;
         const body = job.command.trim() ? ["(", job.command, ")"] : [":"];
         const script = [
+            "exec 2>&1",
             `if cd ${shellQuote(job.cwd)}; then`,
             ...body,
             "__fc_status=$?",
@@ -306,7 +307,7 @@ export async function executeShellCommand(command, cwd, options = {}) {
     pruneJobs();
     if (options.signal?.aborted)
         return { ok: false, status: "killed", output: "command aborted before start" };
-    const timeoutMs = normalizeTimeoutMs(options.timeoutMs, DEFAULT_TIMEOUT_MS);
+    const timeoutMs = normalizeTimeoutMs(options.timeoutMs, shellDefaultTimeoutMs());
     const backgroundAfterMs = options.backgroundAfterMs ?? DEFAULT_BACKGROUND_MS;
     const shape = analyzeShellShape(command);
     const useResident = process.platform !== "win32" && !shape.oneShot;
@@ -316,7 +317,7 @@ export async function executeShellCommand(command, cwd, options = {}) {
         if (resident === "limit")
             return { ok: false, status: "failed", output: spawnLimitMessage() };
         if (resident === "timeout")
-            return { ok: false, status: "timeout", output: "shell pool is busy; timed out waiting for a free resident shell" };
+            return { ok: false, status: "pool_busy", output: "shell pool is busy; timed out waiting for a free resident shell" };
         if (resident === "killed")
             return { ok: false, status: "killed", output: "command aborted before start" };
         job = new ShellJob(command, cwd);

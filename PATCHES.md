@@ -1,12 +1,28 @@
-# FastCode 0.1.3 → 0.1.9-beta.4 修复清单（工作树；GitHub prerelease 仍为 beta.3；npm 未发布）
+# FastCode 0.1.3 → 0.1.9-beta.5 修复清单（当前工作树未发布；上一版 GitHub prerelease 为 v0.1.9-beta.4；npm 未发布）
 
-> 本版 = 0.1.8 + P4–P9 harness + B29–B45 + N1 加固 + I18N help；tag `v0.1.9-beta.4`；GitHub prerelease **v0.1.9-beta.4** 已发布；npm `latest` 仍为 0.1.8，`beta` 为 Release workflow 误发的 0.1.9-beta.1（token 401，待回退）；beta.2 未发布到 npm。
+> 当前工作树 = `0.1.9-beta.5`（未提交/未发布；含 0.1.8 + P4–P9 harness + B29–B45 + N1 加固 + I18N help + 52 bug 修复 + REQ-YQ 01–103 登记）；上一版 tag `v0.1.9-beta.4`；GitHub prerelease **v0.1.9-beta.4** 已发布；npm `latest` 仍为 0.1.8，`beta` 为 Release workflow 误发的 0.1.9-beta.1（token 401，待回退）；beta.2/beta.5 未发布到 npm。
 >
 > **范围说明**：H1 hooks / H2 `logPath` / H3 执行引擎边界是功能/契约更新，不是本修复清单条目；见 `CHANGELOG.md`、`docs/ARCHITECTURE.md` §13、`docs/SDK.md`、`docs/VERIFICATION_BASELINE.md`。
 
 基线：npm 包 @simplelittledev/fastcode 0.1.3（本项目 package/ 内的已编译产物）。
 前 14 项直接作用于 package/dist 的编译 JS；第 15 项起已由 dist 逆向重建 TypeScript 源码树
 （package/src 成为唯一事实来源，dist 由 `tsc + esbuild` 重新生成）。
+
+## 0.1.9-beta.5 工作树（2026-12-18，未发布）
+
+### A. 52 bug 修复批次
+
+- projection：notice/pairing 修复、schema v2 迁移、tool payload 折叠与 rawRef 保留；未配对 tool call 结算为 `INTERRUPTED/doNotRetry`。
+- 工具/权限/输出：permission 未知键警告、单 walker + 截断标记（B04/B05）、summary 按状态分类（B06）、`replace_in_file` 默认 1（B07）、shell `code` 轴（B08）、patch 回滚可审计（B09）、doctor shell 上限（B10）、read_file/grep/read_many 截断与逐文件 status（B12/B13/B15）、多命令 hard block fail-closed（B14）、copy/move 文档（B17）、patch hunk 定位（B18）、sessions show latest（B19）、auth v1 脱敏（B20）、空 config export 失败（B21）、headless log help（B22）、doctor 能力区分（B23）、rawRef 回读（B25）。
+- Termux 实测修复：`lib/atomic-file.ts` 在 temp write/fill 后显式 `chmod` 目标 mode，避免 Termux umask 077 下 patch/原子写保留 0755 时变成 0700；#51 在 Termux 实跑通过。
+- 暂缓/门槛：B24 输入多字闪跳未解决（需 Termux 真 PTY）；B11 结构修复仍需 PTY 复验。
+
+### B. REQ-YQ 01–103 工作树登记与实现
+
+- 恢复/会话：`RecoveryDecision`、`session/recovery-diff.ts`、`session/recovery-validation.ts`、`session/project-checkpoint.ts`、`session/context-refs.ts`、`session/ownership.ts`、`session/step-ledger.ts`；plan cursor/漂移矩阵/旧 projection 显式 rebuild/plan checkpoint/untrusted resume warning。
+- 流式/agent：`agent/stream-events.ts` partial tool-call 约束、`agent/replay-guard.ts`、`agent/repetition-guard.ts`、`agent/guard-config.ts`、`agent/cache-policy.ts`、`agent/prompt-assembly.ts`、`agent/wire-messages.ts`、`agent/token-pressure.ts`；`runner` 增加 `beforeRequest`、`onRetry`、`maxStepsSummary`、request envelope、aborted tool result。
+- 工程：`scripts/check-boundaries.mjs`、`scripts/test-manifest.mjs`、`scripts/check-build-graph.mjs`、`scripts/eval-runtime.mjs`、`scripts/check-schema-drift.mjs`、`npm run check`；新增 `docs/THREAT_MODEL.md`、`docs/RESERVED_SLOTS.md`。
+- R 槽位：6/24/28/37/38/39/46/52/64/68/69/74/75/76/85/95/98/99/102/103 统一记录在 `docs/RESERVED_SLOTS.md`，仅文档/接口预留，默认不启用、不新增依赖。
 
 ## B29–B45 收口（2026-11-26）
 

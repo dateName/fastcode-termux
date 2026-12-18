@@ -48,7 +48,7 @@
 | maxAgentTurns | 单次请求最多工具轮次 | 24 |
 | requestIdleTimeoutMs | 流式空闲超时（毫秒） | 60000 |
 | reasoningEffort | 思考强度 auto/low/medium/high/max | auto |
-| shellPoolSize | **resident** shell 池并发数；安全默认 2，最大 128；`/threads <1-128>` 修改；不限制 one-shot 路径 | 2 |
+| shellPoolSize | **resident** shell 池槽位数；安全默认 2，最大 128；`/threads <1-128>` 修改；不限制 one-shot 路径；agent 工具调用当前按顺序执行，不提供并行工具调用 | 2 |
 | capabilities | 旧版缓存字段，仅为兼容保留；自 0.1.8-beta.1 起**不再参与** native/pseudo 判定（能力只记在进程内） | `{ "toolCalling": {} }` |
 | egress | 应用层 egress 策略；见 §2.1 | `{ "enabled": true, "mode": "block", ... }` |
 | permissions | 声明式 shell 权限；只作用于 Soft Gate，见 §2.2 | `{ "shell": { "allow": [], "deny": [] } }` |
@@ -329,6 +329,14 @@ Key 输入时终端以 `*` 掩码显示。↑/↓、Enter 和数字键可操作�
 | FASTCODE_ALLOW_DANGEROUS | 设为 1 临时放行非 Hard Block 的普通/Soft Gate 命令；Hard Block 永不受影响 |
 | FASTCODE_SHELL_ALLOWLIST | 只允许匹配这些正则的命令，分号分隔 |
 | FASTCODE_SHELL_DENY_EXTRA | 追加的危险命令正则，分号分隔 |
+| FASTCODE_LOOP_WINDOW | 循环检测滑动窗口（工具调用数），默认 5 |
+| FASTCODE_LOOP_READONLY_THRESHOLD | 只读工具重复阈值，默认 5，受 window 上限约束 |
+| FASTCODE_LOOP_SIDE_EFFECT_THRESHOLD | 副作用工具重复阈值，默认 3，受 window 上限约束 |
+| FASTCODE_LOOP_EXEMPT_READONLY | 设为 1/true 跳过只读工具循环检测（默认关） |
+| FASTCODE_REPETITION_GUARD | 模型输出重复检测策略：`warn`（默认，仅诊断/提示，不截断）、`stop`（命中后停止并标记 loop_detected）、`off`（关闭） |
+| FASTCODE_REPETITION_MIN_REPEATS | 重复检测最小重复次数，默认 8（至少 2） |
+| FASTCODE_REPETITION_MIN_CHARS | 重复检测最小覆盖字符数，默认 96；与重复次数共同决定阈值 |
+| FASTCODE_SHELL_TIMEOUT_MS | shell 默认超时毫秒，默认 120000 |
 | FASTCODE_RESTRICT_TO_WORKSPACE | 设为 1 额外拒绝 ../ 路径穿越 |
 | FASTCODE_HEADLESS_SESSION_LOG | headless session 记录层级：`metadata`（默认，只写事实/计数，不写输出正文；不能作为完整恢复源）、`redacted`（脱敏后输出）、`full`（完整输出，仅显式）、`off`/`0`（关闭）；`1`/`on` 兼容映射 `redacted` | metadata |
 | FASTCODE_READ_MAX_BYTES | read_file 单次读取上限；read_many 的单文件读取上限，默认 200000 |
@@ -434,7 +442,7 @@ shell 工具在执行前先过三态判定：`allow` / `soft_gate` / `hard_block
   审批 resolver 尚未接线时 fail-closed 拒绝。
 - 历史 `DEFAULT_DENY` 与 `FASTCODE_SHELL_ALLOWLIST` 拒绝也归入 Soft Gate，不再保留“普通 deny”第四态。
 
-`FASTCODE_ALLOW_DANGEROUS=1` 只绕过 Soft Gate，不能让 Hard Block 通过。
+`FASTCODE_ALLOW_DANGEROUS=1` 只绕过 Soft Gate，不能让 Hard Block 通过。多命令/管道脚本按整脚本 fail-closed：任一段命中 Hard Block 则整个命令不执行；任一段命中 Soft Gate 则整个命令进入审批/拒绝，不拆段部分执行。
 敏感文件（`.env` 家族、`auth.json`/`trust.json`、`id_*`、`*.pem`/`*.key`、sessions、`.ssh`/`.aws`/`.gnupg`/`.fastcode` 等）写入/删除/重命名/外发均为 Hard Block；普通敏感文件读取允许，关键凭据（`id_*`、`/etc/shadow`、`/etc/sudoers`）读取即 Hard Block。外传统一按 basename + 路径段黑名单判定，命中返回 `sensitive_file_egress`；`>>`/`>|` 追加重定向、`tee`/`sed -i`/`cp`/`install` 写入、共享存储重定向同样覆盖。`.env.example` 与 `.envrc` 显式放行。
 
 AST 第二意见（纯 JS `bash-parser`）只做“升级到 hard_block”，不会把形状匹配的 hard 降级；
@@ -604,7 +612,7 @@ shell 工具有两条执行路径，预算互不共享：
 - 每个 shell job 只保留最近 **256KB** 输出窗口；更早的内容会被丢弃。runner 另有单条 tool 消息硬上限（`FASTCODE_TOOL_MESSAGE_LIMIT`，默认 1MB）。
 - `shell` 与 FastCode 同用户、同 OS 权限，并继承完整 `process.env`（可能含用户导出的 API key）；`FASTCODE_SANDBOX`/`FASTCODE_SANDBOX_ROOT` 只是标记，不是隔离。完整权限模型见 `AUDIT.md` §8.9。
 - `FASTCODE_SHELL_ALLOWLIST` 是 Soft Gate（可审批/可被 `FASTCODE_ALLOW_DANGEROUS` 绕过），不是硬白名单；Hard Block 仍优先。
-- `/threads` 只调整 resident 池，不影响 one-shot，也不构成“全局最多 2/128 个进程”的承诺。
+- `/threads` 只调整 resident 池，不影响 one-shot，也不构成“全局最多 2/128 个进程”的承诺。**当前 runner 顺序执行工具调用**；池大小不等于并行度，真并行属于 53/N5 升级。
 - `FASTCODE_MAX_SPAWN_PER_TURN` 同时计入新建 resident 和 one-shot；同一轮若新建 2 个 resident，本轮只剩 6 次 one-shot 配额。
 - `shellPoolStats().active` 和 `doctor` 的 `active` 统计所有仍在运行的 shell job（resident + one-shot）；`pool/maxPool` 只统计 resident。二者会不一致。
 - 同轮默认最多约 8 个新进程（2 resident + 6 one-shot，或 0 resident + 8 one-shot）；跨 turn 时 resident 池保留、one-shot 预算重置，未结束的旧 one-shot 仍占并发（例如既有 2 resident + 本轮 8 one-shot = 10；`/threads 128` 时为 136），长期未结束的 one-shot 没有全局回收上限。
@@ -617,7 +625,7 @@ shell 工具有两条执行路径，预算互不共享：
 - `/exit`（`/quit`、`/q`）会中止当前运行、终止所有运行中的 shell 与常驻 shell，再退出；运行中需要二次确认。
 - `Esc` 中止当前 run 并保留已生成文本/部分输出，提示输入 `继续`；`Ctrl+C` 在 run 中第一次先中止并保留部分输出，再按一次才退出。
 
-## 8. CLI 子命令与斜杠命令速查（0.1.9-beta.4 工作树）
+## 8. CLI 子命令与斜杠命令速查（0.1.9-beta.5 工作树）
 
 > 原则：子命令与配置类斜杠命令本身不发送模型请求；`fastcode -p "prompt"`（或 `fastcode -- <prompt>`）、`resume` 以及 TUI 中发送的消息才会进入对话并可能消耗 token。
 

@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const pkgDir = join(root, "package");
@@ -55,6 +55,10 @@ try {
     const installed = join(installDir, "node_modules", ...packageJson.name.split("/"));
     for (const relative of [
         "dist/cli.js",
+        "dist/lib.js",
+        "dist/lib.d.ts",
+        "dist/public/types.js",
+        "dist/public/types.d.ts",
         "dist/agent/tool-contract.js",
         "dist/agent/tools/error-codes.js",
         "dist/agent/tools/receipt.js",
@@ -62,6 +66,12 @@ try {
         if (!existsSync(join(installed, relative)))
             throw new Error(`packed install is missing ${relative}`);
     }
+
+    const sdkPath = pathToFileURL(join(installed, "dist", "lib.js")).href;
+    run(process.execPath, ["--input-type=module", "-e",
+        "import(process.argv[1]).then((mod) => { if (typeof mod.runTask !== 'function') process.exit(2); }).catch((err) => { console.error(err); process.exit(3); });",
+        sdkPath,
+    ], { env: { FASTCODE_HOME: home } });
 
     const version = run(process.execPath, [join(installed, "dist", "cli.js"), "--version"], { env: { FASTCODE_HOME: home } });
     if (!version.stdout.includes(packageJson.version))

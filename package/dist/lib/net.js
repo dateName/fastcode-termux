@@ -32,7 +32,8 @@ function isQuotaError(error) {
         || /quota|rate limit|billing|insufficient (?:balance|quota|credit|funds)|exceeded .*(?:quota|balance|limit)/i.test(message);
 }
 export async function retryRequest(fn, options = {}) {
-    const attempts = Math.max(1, Math.floor(options.retries ?? 3));
+    const requested = options.retries ?? 3;
+    const attempts = Number.isFinite(requested) ? Math.max(1, Math.floor(requested)) : 1;
     const backoff = options.backoffMs ?? DEFAULT_BACKOFF;
     const retryOn = options.retryOn ?? isRetryableError;
     let lastError;
@@ -55,7 +56,9 @@ export async function retryRequest(fn, options = {}) {
 }
 export async function* retryStream(send, options = {}) {
     const clientRequestId = options.clientRequestId ?? randomUUID();
-    const attempts = Math.max(1, Math.floor(options.retries ?? 1) + 1);
+    const requestedRetries = options.retries ?? 1;
+    const retries = Number.isFinite(requestedRetries) ? Math.max(0, Math.floor(requestedRetries)) : 0;
+    const attempts = retries + 1;
     const backoff = options.backoffMs ?? STREAM_BACKOFF;
     const retryOn = options.retryOn ?? isRetryableError;
     let delivered = options.lastAcc ?? "";
@@ -144,8 +147,9 @@ export async function* retryStream(send, options = {}) {
                     throw new QuotaError(lastError.message);
                 throw lastError;
             }
-            options.onRetry?.(lastError, attempt + 1);
-            await delay(backoff[Math.min(attempt, backoff.length - 1)], options.signal);
+            const delayMs = backoff[Math.min(attempt, backoff.length - 1)];
+            options.onRetry?.(lastError, attempt + 1, delayMs);
+            await delay(delayMs, options.signal);
         }
     }
     throw lastError ?? new Error("retryStream failed");

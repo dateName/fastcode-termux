@@ -3,6 +3,7 @@
 > 对象：FastCode 的 sandbox、guards、egress、approval、session/raw、资源边界
 > 核验日期：2026-12-05（N1 工具结果主链加固后；N1 全治理未关闭）
 > 执行入口：`node scripts/security-test.mjs` 或 `npm --prefix package run security`
+> 威胁模型/数据分类/信任边界：`docs/THREAT_MODEL.md`
 
 ## 1. 目标与边界
 
@@ -89,6 +90,18 @@ npm run security
 | SEC-RESOURCE-01 | 输出上限 | view 截断但 `fullValue` 保留 | 已覆盖 |
 | SEC-RESOURCE-02 | 超大读取 | 标记 `truncated` 且输出有界 | 已覆盖 |
 | SEC-PERM-01 | 密钥文件权限 | POSIX 0600 | 已覆盖（仅 POSIX） |
+
+### 3.1 `0.1.9-beta.5` 工作树补充（smoke/回归覆盖，不改变 security-test 计数）
+
+| 边界 | 回归断言 | 覆盖 |
+|---|---|---|
+| 内部消息→provider wire | 非法 role/content/tool/attachment 在 fetch 前拒绝；内部字段剥离 | smoke |
+| 附件路径/媒体 | 纯路径穿越/NUL/危险 URI/非法 mediaType 拒绝；无媒体能力 provider 返回 `UNSUPPORTED_ATTACHMENT`、fetch=0 | smoke |
+| context refs | 显式 ref 有界/不可变/确定性 hash；不读取文件内容；危险 URI/越界路径拒绝 | smoke |
+| untrusted resume | 恢复历史带 `UNTRUSTED_CONTEXT_WARNING` 且 `untrustedContext=true` | smoke |
+| raw artifact | sidecar `sha1_8` 校验、rawRef containment、spill 失败结构化 hint | smoke |
+| event feed | overflow/encoding 发明确 error frame 且返回失败；未知 event/字段不崩溃 | smoke |
+| repetition/replay | 重复检测 warn/stop 可观察；重放前缀不污染最终文本/history | smoke |
 
 ## 4. 失败处理
 

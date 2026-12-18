@@ -5,8 +5,9 @@ import { toolSchemas } from "../agent/tool-schemas.js";
 import { compactionConfigFromEnv } from "../agent/compaction.js";
 import { loadConfig, resolveApiKey } from "../config/store.js";
 import { getProviderOrThrow } from "../providers/index.js";
-import { createSessionLog } from "../session/log.js";
+import { createSessionLog, loggingEnabled } from "../session/log.js";
 import { discoverInstructions, formatInstructionPrompt } from "../session/instructions.js";
+import { redactDeep, redactSensitive } from "../agent/policy/sensitive.js";
 import { shutdownShells } from "../agent/shell-session.js";
 import { dispatchHook, hookEventFor, startHookHost, stopHookHost } from "../hooks/dispatch.js";
 import { runErrorForErrorKind, runErrorForStopReason, taskStatusForStopReason, } from "./error-map.js";
@@ -71,6 +72,9 @@ function recordFact(session, event) {
             return;
         case "notice":
             session.append({ type: "notice", content: event.text });
+            return;
+        case "usage":
+            session.append({ type: "usage", usage: event.usage, ...(event.envelope ? { envelope: event.envelope } : {}) });
             return;
         case "egress_denied":
             session.append({
@@ -200,6 +204,43 @@ export function runTask(config, options = {}) {
                 reasoningEffort: store.reasoningEffort,
                 protocol,
                 tools: protocol === "native" ? toolSchemas() : undefined,
+                onRetry: (attempt) => {
+                    session.append({
+                        type: "retry",
+                        attempt: attempt.attempt,
+                        delayMs: attempt.delayMs,
+                        error: redactSensitive(attempt.error).text,
+                    });
+                },
+                onRepetition: (hit) => {
+                    session.append({
+                        type: "repetition",
+                        unitLength: hit.unitLength,
+                        repeats: hit.repeats,
+                        coveredChars: hit.coveredChars,
+                        mode: hit.mode,
+                        sample: redactSensitive(hit.unit).text,
+                    });
+                },
+                beforeRequest: (request) => {
+                    if (!loggingEnabled())
+                        return { ok: true };
+                    const seq = session.append({
+                        type: "request_checkpoint",
+                        turn: request.turn,
+                        providerId: request.providerId,
+                        model: request.model,
+                        system: request.system ? redactSensitive(request.system).text : undefined,
+                        messages: redactDeep(request.messages),
+                        toolNames: request.toolNames,
+                    });
+                    if (!seq)
+                        return { ok: false, error: session.lastError() ?? "session log write failed" };
+                    const checkpoint = session.checkpoint?.();
+                    return checkpoint && !checkpoint.ok
+                        ? { ok: false, error: checkpoint.error ?? "checkpoint failed" }
+                        : { ok: true };
+                },
             })) {
                 recordFact(session, event);
                 safeCall(() => options.onEvent?.(event));
@@ -256,7 +297,17 @@ export function runTask(config, options = {}) {
     return Promise.resolve({
         taskId,
         logPath: session.file,
+        agent: { taskId, providerId: provider.id, model },
+        session: { sessionId: session.id, logPath: session.file },
+        connection: {
+            providerId: provider.id,
+            transport: process.env.FASTCODE_STDIO_COMMAND ? "stdio" : "http",
+        },
         wait: () => waitPromise,
         stop: async () => { requestStop(); },
+        dispose: async () => {
+            requestStop();
+            await waitPromise;
+        },
     });
 }

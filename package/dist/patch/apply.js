@@ -29,12 +29,21 @@ export async function applyPatchPlan(plan) {
     }
     catch (err) {
         await rollback(applied, warnings);
+        const rolledBack = applied.map((file) => ({
+            path: file.path,
+            target: file.moveTo ?? file.path,
+            kind: file.kind,
+        }));
+        const list = rolledBack.length > 0
+            ? `: ${rolledBack.map((file) => `${file.kind}:${file.target}`).join(", ")}`
+            : "";
         return {
             ok: false,
-            output: `patch failed: ${err?.message ?? String(err)}; rolled back ${applied.length} file(s)`,
+            output: `patch failed: ${err?.message ?? String(err)}; rolled back ${applied.length} file(s)${list}`,
             files: [],
             touched: [],
             removed: [],
+            rolledBack,
             warnings,
             atomic,
         };
@@ -50,6 +59,7 @@ export async function applyPatchPlan(plan) {
         files,
         touched,
         removed,
+        rolledBack: [],
         warnings,
         atomic,
     };

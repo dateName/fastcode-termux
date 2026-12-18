@@ -32,7 +32,7 @@ export interface RetryStreamOptions {
     backoffMs?: number[];
     retryOn?: (error: Error) => boolean;
     signal?: AbortSignal;
-    onRetry?: (error: Error, attempt: number) => void;
+    onRetry?: (error: Error, attempt: number, delayMs: number) => void;
     onReset?: () => void;
 }
 
@@ -61,7 +61,8 @@ function isQuotaError(error: Error): boolean {
 }
 
 export async function retryRequest<T>(fn: (attempt: number) => Promise<T>, options: RetryRequestOptions = {}): Promise<T> {
-    const attempts = Math.max(1, Math.floor(options.retries ?? 3));
+    const requested = options.retries ?? 3;
+    const attempts = Number.isFinite(requested) ? Math.max(1, Math.floor(requested)) : 1;
     const backoff = options.backoffMs ?? DEFAULT_BACKOFF;
     const retryOn = options.retryOn ?? isRetryableError;
     let lastError: Error | undefined;
@@ -88,7 +89,9 @@ export async function* retryStream(
     options: RetryStreamOptions = {},
 ): AsyncGenerator<StreamChunk> {
     const clientRequestId = options.clientRequestId ?? randomUUID();
-    const attempts = Math.max(1, Math.floor(options.retries ?? 1) + 1);
+    const requestedRetries = options.retries ?? 1;
+    const retries = Number.isFinite(requestedRetries) ? Math.max(0, Math.floor(requestedRetries)) : 0;
+    const attempts = retries + 1;
     const backoff = options.backoffMs ?? STREAM_BACKOFF;
     const retryOn = options.retryOn ?? isRetryableError;
     let delivered = options.lastAcc ?? "";
@@ -177,8 +180,9 @@ export async function* retryStream(
                     throw new QuotaError(lastError.message);
                 throw lastError;
             }
-            options.onRetry?.(lastError, attempt + 1);
-            await delay(backoff[Math.min(attempt, backoff.length - 1)], options.signal);
+            const delayMs = backoff[Math.min(attempt, backoff.length - 1)];
+            options.onRetry?.(lastError, attempt + 1, delayMs);
+            await delay(delayMs, options.signal);
         }
     }
     throw lastError ?? new Error("retryStream failed");

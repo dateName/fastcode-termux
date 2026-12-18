@@ -5,6 +5,7 @@ export interface PatchLine {
 }
 export interface PatchHunk {
     lines: PatchLine[];
+    oldStart?: number;
 }
 export type PatchOp = {
     kind: "add";

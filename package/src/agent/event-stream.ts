@@ -9,37 +9,141 @@ import { basename } from "node:path";
 import type { AgentEvent } from "./runner.js";
 
 export const EVENT_STREAM_VERSION = 1;
+export const SUPPORTED_EVENT_STREAM_VERSIONS = Object.freeze([EVENT_STREAM_VERSION]);
+
+/** Deep-clone an event payload so consumers cannot mutate producer-owned nested data. */
+export function cloneEventPayload<T>(value: T): T {
+    if (typeof structuredClone === "function")
+        return structuredClone(value);
+    return JSON.parse(JSON.stringify(value)) as T;
+}
+
+export function eventTags(event: Record<string, any> | null | undefined): string[] {
+    return Array.isArray(event?.tags) ? event.tags.filter((tag: unknown): tag is string => typeof tag === "string") : [];
+}
+
+export function filterEventsByTag<T extends { tags?: unknown }>(events: T[], tag: string): T[] {
+    return events.filter((event) => eventTags(event as Record<string, any>).includes(tag));
+}
+
+export type EventFrameParseResult =
+    | { ok: true; frame: Record<string, any> }
+    | { ok: false; code: "INVALID_JSON" | "INVALID_FRAME" | "UNSUPPORTED_VERSION"; error: string; version?: unknown };
+
+export function parseEventFrame(line: string): EventFrameParseResult {
+    let parsed: any;
+    try {
+        parsed = JSON.parse(line);
+    }
+    catch (err) {
+        return { ok: false, code: "INVALID_JSON", error: `invalid event frame JSON: ${err instanceof Error ? err.message : String(err)}` };
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+        return { ok: false, code: "INVALID_FRAME", error: "event frame must be a JSON object" };
+    if (typeof parsed.v !== "number" || !SUPPORTED_EVENT_STREAM_VERSIONS.includes(parsed.v as 1))
+        return { ok: false, code: "UNSUPPORTED_VERSION", error: `unsupported event stream version ${String(parsed.v)}`, version: parsed.v };
+    return { ok: true, frame: parsed };
+}
+
+export interface EventStreamOptions {
+    /** Soft byte budget for emitted frames; overflow emits one explicit error frame. */
+    maxBytes?: number;
+    /** Soft frame budget; overflow emits one explicit error frame. */
+    maxEvents?: number;
+}
 
 export class EventStream {
     private seq = 0;
     private turn = 1;
     private lastEmittedTurn = 1;
-    constructor(private readonly sessionId: string, private readonly sink: (line: string) => void = (line) => process.stdout.write(line)) {}
+    private events = 0;
+    private bytes = 0;
+    private overflowed = false;
+    private readonly maxBytes: number;
+    private readonly maxEvents: number;
+
+    constructor(private readonly sessionId: string, private readonly sink: (line: string) => void = (line) => process.stdout.write(line), options: EventStreamOptions = {}) {
+        this.maxBytes = Number.isFinite(options.maxBytes) && Number(options.maxBytes) > 0 ? Math.floor(Number(options.maxBytes)) : 0;
+        this.maxEvents = Number.isFinite(options.maxEvents) && Number(options.maxEvents) > 0 ? Math.floor(Number(options.maxEvents)) : 0;
+    }
 
     setTurn(turn: number): void {
         if (Number.isFinite(turn) && turn > 0)
             this.turn = Math.max(this.turn, Math.floor(turn));
     }
 
-    emit(event: Record<string, any>, turn = this.turn): void {
-        this.seq += 1;
+    emit(event: Record<string, any>, turn = this.turn): boolean {
+        if (this.overflowed)
+            return false;
         const requestedTurn = Number.isFinite(turn) ? Math.floor(turn) : this.turn;
         const emittedTurn = Math.max(1, this.lastEmittedTurn, requestedTurn);
-        this.lastEmittedTurn = emittedTurn;
-        this.turn = Math.max(this.turn, emittedTurn);
+        if (this.maxEvents > 0 && this.events + 1 > this.maxEvents)
+            return this.emitError("stream_overflow", "STREAM_OVERFLOW", `event feed exceeded ${this.maxEvents} frame budget`, emittedTurn);
+        const nextSeq = this.seq + 1;
         const type = typeof event.type === "string"
             ? event.type
             : typeof event.event === "string" ? event.event : undefined;
         const normalized = type ? { ...event, type, event: type } : event;
         const frame = {
             v: EVENT_STREAM_VERSION,
-            seq: this.seq,
+            seq: nextSeq,
             ts: new Date().toISOString(),
             session_id: this.sessionId,
             turn: emittedTurn,
             ...normalized,
         };
-        this.sink(JSON.stringify(frame) + "\n");
+        let line: string;
+        try {
+            line = JSON.stringify(frame) + "\n";
+        }
+        catch (err) {
+            return this.emitError("stream_encoding", "STREAM_ENCODING", `event could not be encoded: ${err instanceof Error ? err.message : String(err)}`, emittedTurn);
+        }
+        const size = Buffer.byteLength(line, "utf8");
+        if (this.maxBytes > 0 && this.bytes + size > this.maxBytes)
+            return this.emitError("stream_overflow", "STREAM_OVERFLOW", `event feed exceeded ${this.maxBytes} byte budget`, emittedTurn);
+        this.seq = nextSeq;
+        this.lastEmittedTurn = emittedTurn;
+        this.turn = Math.max(this.turn, emittedTurn);
+        try {
+            this.sink(line);
+            this.events += 1;
+            this.bytes += size;
+            return true;
+        }
+        catch {
+            return false;
+        }
+    }
+
+    private emitError(kind: string, code: string, message: string, emittedTurn: number): false {
+        this.seq += 1;
+        this.lastEmittedTurn = emittedTurn;
+        this.turn = Math.max(this.turn, emittedTurn);
+        if (kind === "stream_overflow")
+            this.overflowed = true;
+        const frame = {
+            v: EVENT_STREAM_VERSION,
+            seq: this.seq,
+            ts: new Date().toISOString(),
+            session_id: this.sessionId,
+            turn: emittedTurn,
+            type: "error",
+            event: "error",
+            kind,
+            code,
+            message,
+        };
+        const line = JSON.stringify(frame) + "\n";
+        try {
+            this.sink(line);
+            this.events += 1;
+            this.bytes += Buffer.byteLength(line, "utf8");
+        }
+        catch {
+            // The sink itself is unavailable; false still tells the caller the event was not delivered.
+        }
+        return false;
     }
 }
 

@@ -97,6 +97,7 @@ export const applyPatchTool = {
             ok: applied.ok,
             output: applied.output + warnings,
             sideEffects: { touched: applied.touched, removed: applied.removed },
+            ...(applied.rolledBack.length > 0 ? { detail: { rolledBack: applied.rolledBack } } : {}),
             ...(receipts && receipts.length > 0 ? { receipts } : {}),
             ...(diffs ? { diffs } : {}),
             ...(applied.atomic === false ? { atomic: false, hint: "atomic rename unavailable; fallback copy used" } : {}),

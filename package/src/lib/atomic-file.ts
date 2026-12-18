@@ -202,6 +202,8 @@ export function createAtomicFile(ioOverrides: Partial<AtomicIo> = {}) {
                 finally {
                     await handle.close().catch(() => undefined);
                 }
+                if (options.mode !== undefined)
+                    await io.chmod(path, options.mode).catch(() => undefined);
                 written = true;
             },
             async fill(source) {
@@ -213,6 +215,8 @@ export function createAtomicFile(ioOverrides: Partial<AtomicIo> = {}) {
                 finally {
                     await handle.close().catch(() => undefined);
                 }
+                if (options.mode !== undefined)
+                    await io.chmod(path, options.mode).catch(() => undefined);
                 written = true;
             },
             async commit() {

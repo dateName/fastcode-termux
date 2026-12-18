@@ -1,4 +1,4 @@
-export type ShellJobStatus = "running" | "done" | "failed" | "killed" | "timeout";
+export type ShellJobStatus = "running" | "done" | "failed" | "killed" | "timeout" | "pool_busy";
 export interface ShellExecResult {
     ok: boolean;
     status: ShellJobStatus;
@@ -27,6 +27,7 @@ interface ExecOptions {
     timeoutMs?: number;
     backgroundAfterMs?: number;
 }
+export declare const SHELL_OUTPUT_LIMIT: number;
 export declare const DEFAULT_SHELL_POOL_SIZE = 2;
 export declare const MAX_SHELL_POOL_SIZE = 128;
 export declare function executeShellCommand(command: string, cwd: string, options?: ExecOptions): Promise<ShellExecResult>;

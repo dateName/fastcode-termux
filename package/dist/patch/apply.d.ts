@@ -4,12 +4,18 @@ export interface AppliedFile {
     kind: PlannedFile["kind"];
     diff: string;
 }
+export interface RolledBackFile {
+    path: string;
+    target: string;
+    kind: PlannedFile["kind"];
+}
 export interface ApplyResult {
     ok: boolean;
     output: string;
     files: AppliedFile[];
     touched: string[];
     removed: string[];
+    rolledBack: RolledBackFile[];
     warnings: string[];
     atomic: boolean;
 }

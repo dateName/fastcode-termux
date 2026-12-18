@@ -11,32 +11,53 @@ export interface ShellPermissionRules {
 
 export interface PermissionPolicy {
     shell?: ShellPermissionRules;
+    warnings?: string[];
 }
 
 export type ShellPermissionDecision = "allow" | "deny" | "none";
+const reportedPermissionWarnings = new Set<string>();
 
 function strings(value: unknown): string[] {
     return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0) : [];
 }
 
-function normalizeLayer(raw: any): PermissionPolicy {
-    if (!raw || typeof raw !== "object")
-        return {};
-    return {
+function normalizeLayer(raw: any, source = "permissions"): PermissionPolicy {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw))
+        return raw === undefined ? {} : { warnings: [`${source}: expected an object; ignored.`] };
+    const warnings: string[] = [];
+    for (const key of Object.keys(raw)) {
+        if (key !== "shell")
+            warnings.push(`${source}: unsupported permission key "${key}"; only shell.allow/shell.deny are supported.`);
+    }
+    if (raw.shell !== undefined && (!raw.shell || typeof raw.shell !== "object" || Array.isArray(raw.shell))) {
+        warnings.push(`${source}: "shell" must be an object with allow/deny arrays; ignored.`);
+    }
+    else if (raw.shell) {
+        for (const key of Object.keys(raw.shell)) {
+            if (key !== "allow" && key !== "deny")
+                warnings.push(`${source}: unsupported key "shell.${key}"; only allow/deny are supported.`);
+        }
+    }
+    const policy: PermissionPolicy = {
         shell: {
             allow: strings(raw.shell?.allow),
             deny: strings(raw.shell?.deny),
         },
     };
+    if (warnings.length > 0)
+        policy.warnings = warnings;
+    return policy;
 }
 
 function mergeLayers(...layers: PermissionPolicy[]): PermissionPolicy {
     const shell = { allow: [] as string[], deny: [] as string[] };
+    const warnings: string[] = [];
     for (const layer of layers) {
         shell.allow.push(...(layer.shell?.allow ?? []));
         shell.deny.push(...(layer.shell?.deny ?? []));
+        warnings.push(...(layer.warnings ?? []));
     }
-    return { shell };
+    return warnings.length > 0 ? { shell, warnings } : { shell };
 }
 
 function isBroadProjectAllow(pattern: string): boolean {
@@ -50,31 +71,41 @@ function isBroadProjectAllow(pattern: string): boolean {
     return body === ".*";
 }
 
-function readLayer(file: string): PermissionPolicy {
+function readLayer(file: string, source: string): PermissionPolicy {
     try {
         if (!existsSync(file))
             return {};
-        return normalizeLayer(JSON.parse(readFileSync(file, "utf8")));
+        return normalizeLayer(JSON.parse(readFileSync(file, "utf8")), source);
     }
-    catch {
-        return {};
+    catch (err: any) {
+        return { warnings: [`${source}: invalid permissions file; ignored (${String(err?.message ?? err)}).`] };
     }
+}
+
+function reportWarnings(policy: PermissionPolicy): PermissionPolicy {
+    for (const warning of policy.warnings ?? []) {
+        if (reportedPermissionWarnings.has(warning))
+            continue;
+        reportedPermissionWarnings.add(warning);
+        process.stderr.write(`[fastcode] permissions: ${warning}\n`);
+    }
+    return policy;
 }
 
 /** Global config + trusted project/local .fastcode permission layers. */
 export function loadPermissionPolicy(cwd = process.cwd()): PermissionPolicy {
-    const global = normalizeLayer(loadConfig().permissions);
+    const global = normalizeLayer(loadConfig().permissions, "global config.permissions");
     if (!isTrusted(cwd))
-        return mergeLayers(global);
+        return reportWarnings(mergeLayers(global));
     const root = resolve(cwd);
     const project = mergeLayers(
-        readLayer(join(root, ".fastcode", "permissions.json")),
-        readLayer(join(root, ".fastcode", "permissions.local.json")),
+        readLayer(join(root, ".fastcode", "permissions.json"), ".fastcode/permissions.json"),
+        readLayer(join(root, ".fastcode", "permissions.local.json"), ".fastcode/permissions.local.json"),
     );
     // A trusted project must not silently become "allow everything" through
     // a catch-all pattern. Deny rules are kept as-is (deny is already fail-closed).
     const projectAllow = (project.shell?.allow ?? []).filter((pattern) => !isBroadProjectAllow(pattern));
-    return mergeLayers(global, { shell: { allow: projectAllow, deny: project.shell?.deny ?? [] } });
+    return reportWarnings(mergeLayers(global, { shell: { allow: projectAllow, deny: project.shell?.deny ?? [] }, ...(project.warnings ? { warnings: project.warnings } : {}) }));
 }
 
 function patternMatcher(pattern: string): RegExp | undefined {

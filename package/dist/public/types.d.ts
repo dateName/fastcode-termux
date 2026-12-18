@@ -32,11 +32,28 @@ export interface RunOptions {
     /** H1a skeleton: accepted but not read; default false. */
     enableHooks?: boolean;
 }
+export interface Agent {
+    taskId: string;
+    providerId: string;
+    model: string;
+}
+export interface Session {
+    sessionId: string;
+    logPath: string;
+}
+export interface Connection {
+    providerId: string;
+    transport: "http" | "stdio";
+}
 export interface TaskHandle {
     taskId: string;
     logPath: string;
+    agent: Agent;
+    session: Session;
+    connection: Connection;
     wait(): Promise<RunResult>;
     stop(): Promise<void>;
+    dispose(): Promise<void>;
 }
 export interface RunResult {
     taskId: string;

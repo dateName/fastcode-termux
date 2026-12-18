@@ -24,6 +24,11 @@ export interface SessionCloseInfo {
     reason?: "exit" | "signal" | "fatal" | "close";
     compaction?: SessionCompactionSlot;
 }
+export interface CheckpointResult {
+    ok: boolean;
+    readbackVerified: boolean;
+    error?: string;
+}
 export declare function sessionCacheLimitBytes(): number;
 export declare function loggingEnabled(): boolean;
 export declare function projectionPath(file: string): string;
@@ -40,7 +45,7 @@ export declare function createSessionLog(meta?: Record<string, any>): {
     /** True after at least one write failed (or the log is otherwise unreliable). */
     degraded(): boolean;
     lastError(): string;
-    checkpoint(): void;
+    checkpoint(): CheckpointResult;
     close(info?: SessionCloseInfo): void;
 };
 export declare function openSessionLog(file: string, meta?: Record<string, any>): {
@@ -52,7 +57,7 @@ export declare function openSessionLog(file: string, meta?: Record<string, any>)
     /** True after at least one write failed (or the log is otherwise unreliable). */
     degraded(): boolean;
     lastError(): string;
-    checkpoint(): void;
+    checkpoint(): CheckpointResult;
     close(info?: SessionCloseInfo): void;
 };
 export declare function listSessions(): {

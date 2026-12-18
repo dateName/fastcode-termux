@@ -285,11 +285,12 @@ function shellApprovalRequest(call: ToolCall, verdict: { code: string; target?: 
 
 export const registry = new ToolRegistry();
 
-export async function runAgentTool(call: ToolCall, cwd = process.cwd(), options: { signal?: AbortSignal; turn?: number; requestApproval?: import("./approval.js").ApprovalResolver } = {}): Promise<ToolResult> {
+export async function runAgentTool(call: ToolCall, cwd = process.cwd(), options: { signal?: AbortSignal; turn?: number; requestApproval?: import("./approval.js").ApprovalResolver; sessionFile?: string } = {}): Promise<ToolResult> {
     return registry.execute(call, {
         cwd,
         signal: options.signal,
         turn: options.turn,
         requestApproval: options.requestApproval,
+        sessionFile: options.sessionFile,
     });
 }

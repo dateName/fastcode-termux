@@ -84,7 +84,23 @@ test("X1 sessions show --max-chars", () => {
     assert.ok(!out.stdout.includes("A".repeat(3000)));
 });
 
+test("B19 sessions show latest resolves the latest session", () => {
+    const out = run(["sessions", "show", "latest"]);
+    assert.equal(out.status, 0, out.stderr);
+    assert.match(out.stdout, /hello-/);
+    assert.doesNotMatch(out.stderr, /No such session: latest/);
+});
+
+test("B21 config export with no source files fails without writing", () => {
+    const file = join(home, "empty-backup.json");
+    const out = run(["config", "export", "--out", file]);
+    assert.notEqual(out.status, 0);
+    assert.equal(existsSync(file), false);
+    assert.match(out.stderr, /No exportable config found/);
+});
+
 test("X1 config export --out", async () => {
+    await writeFile(join(home, "config.json"), JSON.stringify({ providerId: "deepseek", model: "deepseek-chat" }), "utf8");
     const file = join(home, "backup.json");
     const out = run(["config", "export", "--out", file]);
     assert.equal(out.status, 0, out.stderr);
@@ -258,6 +274,8 @@ test("N5 /threads marks clamped values", () => {
     assert.equal(shellPoolSize(), 128);
     const normal = threadsCommand.run({ args: ["2"], actions });
     assert.ok(!normal.message.includes("clamped"));
+    assert.match(normal.message, /execute serially/);
+    assert.match(threadsCommand.description, /execute serially/);
     assert.equal(shellPoolSize(), 2);
 });
 
@@ -410,6 +428,7 @@ test("I18N: -h follows FASTCODE_LANG and slash help has zh descriptions", async 
     assert.match(zh.stdout, /启动 TUI/);
     assert.match(zh.stdout, /卸载程序/);
     assert.match(zh.stdout, /更新全局安装/);
+    assert.match(zh.stdout, /FASTCODE_HEADLESS_SESSION_LOG=metadata\|redacted\|full/);
     const en = spawnSync(process.execPath, [cli, "-h"], {
         cwd: home,
         encoding: "utf8",
@@ -421,6 +440,7 @@ test("I18N: -h follows FASTCODE_LANG and slash help has zh descriptions", async 
     assert.match(en.stdout, /Launch the TUI/);
     assert.match(en.stdout, /npm uninstall -g @datename\/fastcode-termux/);
     assert.match(en.stdout, /npm install -g @datename\/fastcode-termux@latest/);
+    assert.match(en.stdout, /FASTCODE_HEADLESS_SESSION_LOG=metadata\|redacted\|full/);
 
     const { setLocale } = await import("../package/dist/i18n/index.js");
     const { helpCommand } = await import("../package/dist/commands/help.js");

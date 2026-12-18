@@ -1,5 +1,6 @@
 import { streamSSE } from "../lib/http.js";
 import { IncompleteStreamError } from "../lib/net.js";
+import { requireWireMessages } from "../agent/wire-messages.js";
 const STATIC_MODELS = [
     { id: "claude-sonnet-5.5", label: "Claude Sonnet 5.5", contextWindow: 1000000, pricing: { inputUsdPerM: 3, outputUsdPerM: 15 } },
     { id: "claude-opus-5.5", label: "Claude Opus 5.5", contextWindow: 1000000, pricing: { inputUsdPerM: 15, outputUsdPerM: 75 } },
@@ -49,7 +50,8 @@ export const anthropicProvider = {
         if (!apiKey) {
             throw new Error("Missing ANTHROPIC_API_KEY. Bind one with /login anthropic <model> <key>, or set the env var.");
         }
-        const messages = req.messages.map((m) => ({ role: m.role, content: m.content }));
+        const wireMessages = requireWireMessages(req.messages ?? [], { provider: "anthropic" });
+        const messages = wireMessages.map((m) => ({ role: m.role, content: m.content }));
         const body = {
             model: req.model,
             messages,

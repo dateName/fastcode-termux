@@ -41,6 +41,7 @@ export const readManyTool: Tool = {
             returnedBytes: result.returnedBytes,
             filesRead: result.filesRead,
             filesSkipped: result.filesSkipped,
+            detail: { files: result.files },
             hint: result.filesSkipped > 0 ? `${result.filesSkipped} file(s) skipped by the read_many byte budget or an error.` : undefined,
         };
     },

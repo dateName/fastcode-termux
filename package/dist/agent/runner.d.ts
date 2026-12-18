@@ -1,20 +1,19 @@
 import type { ChatChunk, ChatMessage, NativeToolCall, Provider, ReasoningEffort, ToolSchema } from "../types.js";
 import type { ActiveFile } from "../session/log.js";
+import type { CollectionMeta } from "../session/raw-output.js";
 import type { SideEffects, ToolCheckResult, ToolReceipt } from "./tools/types.js";
 import { type StructuredDiff } from "../lib/values.js";
 import { type CompactionConfig } from "./compaction.js";
 import { type ToolProtocol } from "./protocol-mode.js";
 import type { ApprovalResolver } from "./approval.js";
+import { type RetryAttempt } from "./stream.js";
+import { type RepetitionHit } from "./repetition-guard.js";
 export interface ToolCall {
     tool: string;
     [key: string]: any;
 }
-export interface LoopDetectionOptions {
-    readOnlyThreshold?: number;
-    sideEffectThreshold?: number;
-    window?: number;
-    exemptReadOnly?: boolean;
-}
+import { type LoopDetectionOptions } from "./guard-config.js";
+export type { LoopDetectionOptions } from "./guard-config.js";
 export interface RunOptions {
     provider: Provider;
     apiKey?: string;
@@ -40,8 +39,26 @@ export interface RunOptions {
     onNativeOk?: () => void;
     takeSteering?: () => string[];
     onDelta?: (delta: string, text: string) => void;
+    onRetry?: (attempt: RetryAttempt) => void;
+    onRepetition?: (hit: RepetitionHit) => void;
+    /** When maxTurns is reached, make one final no-tools text-summary request. */
+    maxStepsSummary?: boolean;
+    beforeRequest?: (request: RequestCheckpoint) => {
+        ok: boolean;
+        error?: string;
+    };
     requestApproval?: ApprovalResolver;
     forceAnchor?: boolean;
+    sessionFile?: string;
+    saveRawOutput?: (content: string, droppedChars: number) => CollectionMeta | undefined;
+}
+export interface RequestCheckpoint {
+    turn: number;
+    providerId: string;
+    model: string;
+    system?: string;
+    messages: ChatMessage[];
+    toolNames: string[];
 }
 export type AgentStopReason = "complete" | "max_turns" | "token_budget" | "cost_budget" | "loop_detected" | "aborted" | "incomplete" | "stream_error" | "protocol_error";
 export type AgentErrorKind = "token_budget" | "cost_budget" | "loop_detected" | "aborted" | "stream_error" | "protocol_error" | "incomplete";
@@ -107,6 +124,8 @@ export type AgentEvent = {
     receipts?: ToolReceipt[];
     elapsedMs?: number;
     rawOutput?: string;
+    rawRef?: string;
+    collection?: CollectionMeta;
     droppedChars?: number;
 } | {
     type: "egress_denied";
@@ -120,6 +139,7 @@ export type AgentEvent = {
 } | {
     type: "usage";
     usage: NonNullable<ChatChunk["usage"]>;
+    envelope?: string;
 } | {
     type: "loop_detected";
     fingerprint: string;

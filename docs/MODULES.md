@@ -71,14 +71,21 @@
 | src/agent/approval-native.ts | termux-dialog sheet resolver；feedback 用 termux-dialog text 收集原因；code/index 严格映射，缺失/超时回落 | approval |
 | src/agent/approval-json.ts | NDJSON gate:ask/decision schema、`v:1` 版本与错 id/畸形校验（入站兼容旧 `version`）；feedback 要求 input 并回传用户文本 | approval |
 | src/headless.ts | `--ui json` / 非 TTY plain 的无线程 TUI 运行器；默认写 `metadata` 级 session log（`FASTCODE_HEADLESS_SESSION_LOG=redacted|full|off` 可选；`1` 映射 redacted），frame 与 log 共享 session_id；NDJSON 由 `agent/event-stream.ts` 统一信封（v/seq/ts/session_id/turn）、reasoning/tool_call/tool_result/egress_denied/gate/notice（plain 写 stderr）；error 事件写 stderr/JSON 并使失败退出码非 0；接 `onProtocolFallback`/`onNativeOk` 持久化能力 | runner, providers, approval-json, protocol-mode, config/store, event-stream |
-| src/agent/event-stream.ts | `EventStream` 统一 NDJSON 信封与 `serializeAgentEvent`；reasoning 帧；session_id/turn；TUI 直接消费 AgentEvent，JSON 消费本序列化器 | runner（type）、approval-json |
+| src/agent/event-stream.ts | `EventStream` 统一 NDJSON 信封与 `serializeAgentEvent`；reasoning 帧；session_id/turn；seq 单调；容量/编码错误帧；v1 conformance；cloneEventPayload/eventTags/filterEventsByTag；TUI 直接消费 AgentEvent，JSON 消费本序列化器 | runner（type）、approval-json |
 | src/agent/limits.ts | 边产边截断的工具输出缓冲；`toolMessageLimit`/`boundToolMessage` 作为单条 tool 消息硬上限 | 无 |
-| src/agent/stream.ts | runStream：idle 超时、retryStream、incomplete；语义折叠委托 StreamAssembler；`capabilities.retryable:false` 时不重放 | lib/net, types, stream-events |
+| src/agent/stream.ts | runStream：idle 超时、retryStream（默认单次/显式有界重试）、incomplete；onRetry/retryEvents；可选 ReplayGuard/keepalive；语义折叠委托 StreamAssembler；`capabilities.retryable:false` 时不重放 | lib/net, types, stream-events, replay-guard |
 | src/agent/stream-events.ts | `StreamEvent` 闭集（text/thinking/tool-call/usage/turn-end）；唯一 `StreamAssembler`；`chunkToStreamEvents` 适配旧 ChatChunk；`assertNever` 穷尽检查；usage 重复告警去重 | types, lib/values |
 | src/agent/compaction.ts | token 阈值 / heap 强制压缩；短历史动态减少保留尾部以压缩中间消息；摘要落盘与旧文件清理；Notes/Outcomes 优先与 limit marker；server-aware 互斥；摘要采样 64KB、collectFiles 有界、无进展熔断瘦身超限 tool/user 消息 | model-meta, config/paths |
 | src/agent/process-tree.ts | 兼容 re-export；实现已移至 `lib/process-tree.ts` | lib/process-tree |
 | src/agent/shell-session.ts | 两条路径：resident `sh -s` 池（默认 2，`/threads` ≤128，子 shell 隔离、池满排队）与 one-shot（`FASTCODE_MAX_SPAWN_PER_TURN` 预算、满额立即失败）；每个 job 保留最近 256KB 输出；后台输出隔离、`shutdownShellsAsync`、增量轮询、/jobs /kill 数据源 | process-tree |
 | src/agent/ignore.ts | .fastcodeignore、默认忽略、二进制识别；文件 ≤256KB、规则 ≤2000、单条 glob ≤256 字符且 `**` ≤4 | 无 |
+| src/agent/guard-config.ts | loop/shell 默认配置与 `FASTCODE_LOOP_*`/`FASTCODE_SHELL_TIMEOUT_MS` 环境解析 | 无 |
+| src/agent/repetition-guard.ts | 有界尾窗重复单元检测；`FASTCODE_REPETITION_GUARD=warn|stop|off`、`MIN_REPEATS`/`MIN_CHARS`；输出 RepetitionHit 诊断 | 无 |
+| src/agent/replay-guard.ts | 长间隔重放暂存：gapMs/confirmChars/minEmitted/keepaliveMs；确认前不重复释放前缀、keepalive、flush/reset | 无 |
+| src/agent/cache-policy.ts | prompt cache 断点确定性策略：tools→system 首/末→tail，4 预算，manual hints 优先保留 | 无 |
+| src/agent/prompt-assembly.ts | system prompt 固定 section 顺序/extra 排序；非法/重复/未解析变量/NUL/超限在发送前失败 | 无 |
+| src/agent/wire-messages.ts | provider wire 边界校验/剥离内部字段；role/content/toolCall/toolResult/attachment（mediaType/path/uri）；支持 provider 拒绝附件 | 无 |
+| src/agent/token-pressure.ts | canonical request envelope 哈希；从 durable facts 重放 token pressure，仅同 envelope 复用 provider usage | lib/model-meta, session/projection |
 
 ## 领域层：patch
 
@@ -98,6 +105,13 @@
 | src/session/instructions.ts | 发现 AGENTS.md/FASTCODE.md（global/项目根/cwd 链），同名近层覆盖远层，32KB/文件（UTF-8 字节）、96KB 总量，生成 system 注入文本与 hash | config/paths |
 | src/session/plan.ts | `plan` fact 归一化、最新计划、`[plan]` 格式化；投影保护 | 无 |
 | src/session/worktree.ts | git worktree create/list/diff/apply/remove；记录 `fastcode.base`/`fastcode.lastApplied`，diff/apply 含 committed+staged+binary，`--commit` 支持增量重复 apply，未跟踪只提示 | config/paths |
+| src/session/recovery-diff.ts | 工件漂移矩阵（same/changed/missing/large）+ schema/model/cwd/plan divergence；plan cursor 绑定校验；`classifyRecoveryAction(skip/revalidate/reexecute)` | session/plan |
+| src/session/recovery-validation.ts | 恢复前校验 session_start/checkpoint schemaVersion/256KB 配额/activeFiles 200/路径 containment/completion 状态 | 无（仅 node:path） |
+| src/session/project-checkpoint.ts | `sessions/checkpoints/<cwdDigest>.json` 读写清；version/cwd/sessionFile containment 校验；checkpoint()/close 自动持久化 | config/paths |
+| src/session/context-refs.ts | 显式上下文引用：数量/长度限制、路径穿越/危险 URI 拒绝、确定性 hash、Object.freeze、不读取文件内容 | 无 |
+| src/session/ownership.ts | session 执行所有权：active/join/wake/interrupt/waitForWake/release/awaitIdle；只允许当前 owner 中断/唤醒 | 无 |
+| src/session/step-ledger.ts | 逻辑步骤幂等：同 stepId+idempotencyKey 完成后回放结果不重复副作用；异常清理 running | 无 |
+| src/session/raw-output.ts | 大输出 spill：rawRef+sidecar sha1_8、redaction、路径 containment、失败结构化 hint、artifact verify | agent/policy/sensitive |
 
 ## 领域层：服务商
 
@@ -125,7 +139,7 @@
 | context | token/阈值/heap |
 | cancel / steer / bg / attach / expand / edit | 运行中控制、后台与输入绕行 |
 | jobs / kill | 后台 shell 会话 |
-| threads (pool) · src/commands/threads.ts | 查看/调整 resident shell 并发（默认 2，上限 128；无参预填 `/threads `；不影响 one-shot 路径） |
+| threads (pool) · src/commands/threads.ts | 查看/调整 resident shell 池槽位（默认 2，上限 128；agent 工具调用当前串行；无参预填 `/threads `；不影响 one-shot 路径） |
 | compact | 强制本地压缩 |
 | revert | `/revert <n>` 删除第 n 条 user 消息及之后；`--files` 暂未实现 |
 | plan / goal | `/plan`、`/todo` 编辑会话计划；`/goal` 设置目标；落 `plan` fact |
@@ -143,15 +157,17 @@
 
 | 文件 | 职责 | 依赖 |
 |---|---|---|
-| src/public/types.ts | 对外 SDK 契约（TaskStatus/RunError/RunConfig/RunOptions/TaskHandle/RunResult）；引用 AgentEvent，不重定义事件 | agent/runner（仅类型） |
+| src/public/types.ts | 对外 SDK 契约（TaskStatus/RunError/RunConfig/RunOptions/TaskHandle/RunResult + Agent/Session/Connection）；引用 AgentEvent，不重定义事件 | agent/runner（仅类型） |
 | src/runtime/error-map.ts | 内部 AgentErrorKind/AgentStopReason → 公开 RunError/TaskStatus 的穷尽映射 | agent/runner, public/types, lib/values |
-| src/runtime/task.ts | `runTask()` + `TaskHandle` 公共封装：同步校验、RunConfig→内部 options、事件 pump、wait/stop、事实落盘、shell 收尾；不改 `runAgent` | agent/runner, public/types, runtime/error-map, config/store, providers, session/log, session/instructions, agent/shell-session |
+| src/runtime/task.ts | `runTask()` + `TaskHandle` 公共封装：同步校验、RunConfig→内部 options、事件 pump、wait/stop、agent/session/connection 视图、事实落盘、shell 收尾；不改 `runAgent` | agent/runner, public/types, runtime/error-map, config/store, providers, session/log, session/instructions, agent/shell-session |
 | src/lib.ts | 对外库入口：re-export `public/types` + `runTask`；不 import `src/index.ts`（CLI 入口） | public/types, runtime/task |
 | src/hooks/hook-host.ts | H1 hook 契约骨架：HookEvent / HookResult / HOOK_TIMEOUT_SOFT=1500 / HOOK_TIMEOUT_HARD=3000；无 spawn/IPC | agent/runner（仅类型） |
 | src/hooks/dispatch.ts | H1a-1/H1a-2/H1b/H1c hook host 管理：lazy start、NDJSON、env allowlist、崩溃/超时、stop；dispatch 前 `redactDeep(event.event)`；TUI warm host + mtime 签名；runTask + headless/TUI（CLI `FASTCODE_HOOKS`）接线 | hooks/hook-host, config/paths, lib/child-env, agent/policy/sensitive, agent/runner（仅类型） |
 | src/hooks/hook-host-runner.ts | H1a-1 子进程 host：加载 hooks、NDJSON、hook stdout 重定向、软超时；被 spawn，不被主进程 import | 无（仅 Node 内置） |
 
 > **H2/H3 边界**：`src/config/paths.ts` 的 `sessions/` 是 `logPath` 权威位置，`state/` 预留且不创建；`runAgent`（执行引擎）/`runTask`（编排）/消费者边界见 `docs/ARCHITECTURE.md` §13、`docs/SDK.md`、`CONTRIBUTING.md`。H1 hooks 默认关，不改变这些路径与依赖。
+>
+> **R 预留槽位**：插件运行时/多端/远程/MCP/多 agent 等仅文档与接口预留，默认关闭、不引入运行时依赖；边界清单见 `docs/RESERVED_SLOTS.md`。
 
 ## 基础层
 
@@ -209,12 +225,17 @@
 | scripts/build-portable.sh | release/ tar.gz/zip + npm pack + SHA256SUMS |
 | scripts/update-termux.sh | 目录/git/npm 更新 |
 | scripts/smoke-test.mjs | 回归（计数见 `fastcode/docs/VERIFICATION_BASELINE.md`） |
+| scripts/check-boundaries.mjs | 源码 import 扫描、分层依赖方向、相对路径解析、package.json 外部白名单；`--self-test` 负向验证 |
+| scripts/test-manifest.mjs | 测试执行清单校验：case/status/skip reason、未知 key 失败、严格 expected-failure、无匹配 skip 失败 |
+| scripts/check-build-graph.mjs | 构建/依赖/入口图校验：package.json lock 漂移、runtime import 必须在 dependencies、入口源/构建脚本/打包 files 一致性 |
+| scripts/eval-runtime.mjs | 独立评测运行器：manifest 任务发现、oracle、重复执行、stdout/stderr artifact、失败样本、指标聚合、--resume 恢复、--session-log durable log 汇总；`--self-test` |
 | scripts/smoke-packed-install.mjs | npm pack → 临时 prefix 安装 → 检查契约模块 → `--version`/`-h` |
 | scripts/version-anchors.mjs | 只读扫描当前 package 版本的所有文本锚点；升级版本后用它核对 |
 | .github/workflows/release.yml | v* tag：构建资产、GitHub Release、npm publish |
-| .github/workflows/verify.yml | push/PR/manual：Ubuntu+Windows、npm ci/check/security、artifact self-test、packed-install、verify-gate、dist 无 modified/untracked |
+| .github/workflows/verify.yml | push/PR/manual：Ubuntu+Windows、npm ci/check/security、boundary/manifest/build-graph/eval-runtime self-test、artifact self-test、packed-install、verify-gate、dist 无 modified/untracked |
 | .github/workflows/published-install-smoke.yml | schedule/manual：安装已发布 npm 包并运行 `--version`/`-h` |
 | scripts/verify-gate.mjs | CI 门禁自检：workflow 关键项、运行时字面量、`--self-test` 反证 |
+| scripts/check-schema-drift.mjs | schema/契约 drift：toolSchemas↔registry、TOOL_ERROR_CODES↔TOOL_CONTRACT 文档；`--self-test` 负向检出 |
 
 ## 测试与验证
 

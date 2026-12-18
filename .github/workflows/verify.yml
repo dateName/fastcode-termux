@@ -56,6 +56,13 @@ jobs:
         working-directory: package
         run: npm run smoke:packed-install
 
+      - name: Verify package boundaries and test manifest
+        run: |
+          node scripts/check-boundaries.mjs --self-test
+          node scripts/test-manifest.mjs --check --self-test
+          node scripts/check-build-graph.mjs --self-test
+          node scripts/eval-runtime.mjs --self-test
+
       - name: Verify runtime literals and gate self-test
         run: node scripts/verify-gate.mjs --self-test
 

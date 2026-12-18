@@ -34,6 +34,7 @@ export interface ShellGuardVerdict {
  * Decide whether a shell command may run.
  * Returns { allow: true } or { allow: false, output: explanation }.
  */
+/** Multi-command/pipeline scripts are fail-closed as a whole: any hard-block segment prevents all execution. */
 export declare function evaluateShellCommand(command: any, options?: ShellGuardOptions): ShellGuardVerdict;
 export declare const READ_ONLY_TOOLS: Set<string>;
 export declare function splitCommandSegments(command: any): any[];

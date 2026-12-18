@@ -270,5 +270,6 @@ export async function runAgentTool(call, cwd = process.cwd(), options = {}) {
         signal: options.signal,
         turn: options.turn,
         requestApproval: options.requestApproval,
+        sessionFile: options.sessionFile,
     });
 }

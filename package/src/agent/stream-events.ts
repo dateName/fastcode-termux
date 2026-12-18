@@ -140,22 +140,24 @@ export class StreamAssembler {
     }
 
     /**
-     * Complete tool calls in stream order. A partial call without a
-     * `tool-call-end` is completed from its deltas only when it has a name;
-     * otherwise it is dropped rather than executed with an empty tool name.
+     * Complete tool calls in stream order. Deltas are frozen only when the
+     * turn ended with `tool-calls`; an interrupted or otherwise unfinished
+     * stream never exposes a partial call for execution.
      */
     toolCalls(): NativeToolCall[] {
         const calls = new Map<number, NativeToolCall>(this.completed);
-        for (const [index, partial] of this.partials) {
-            if (calls.has(index))
-                continue;
-            if (!partial.name)
-                continue;
-            calls.set(index, {
-                id: partial.id || `call_${index}`,
-                name: partial.name,
-                arguments: partial.arguments || "{}",
-            });
+        if (this._ended && this._finish === "tool-calls") {
+            for (const [index, partial] of this.partials) {
+                if (calls.has(index))
+                    continue;
+                if (!partial.name)
+                    continue;
+                calls.set(index, {
+                    id: partial.id || `call_${index}`,
+                    name: partial.name,
+                    arguments: partial.arguments || "{}",
+                });
+            }
         }
         return Array.from(calls.entries())
             .sort((a, b) => a[0] - b[0])

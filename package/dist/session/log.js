@@ -16,7 +16,8 @@ import { getPaths } from "../config/paths.js";
 import { removeSummaryFile } from "../agent/compaction.js";
 import { removeRawOutputsForSession } from "./raw-output.js";
 import { realpathOf } from "../lib/realpath.js";
-import { buildProjection, writeProjection } from "./projection.js";
+import { buildProjection, factsContentHash, writeProjection } from "./projection.js";
+import { saveProjectCheckpoint } from "./project-checkpoint.js";
 const NL = String.fromCharCode(10);
 export function sessionCacheLimitBytes() {
     const mb = Number(process.env["FASTCODE_SESSION_CACHE_MB"]);
@@ -103,6 +104,24 @@ function openLog(id, file, meta) {
     let lastError;
     let warnedDegraded = false;
     let seq = countLines(file);
+    const projectCwd = typeof meta?.cwd === "string" && meta.cwd ? meta.cwd : process.cwd();
+    const persistProjectCheckpoint = () => {
+        const entries = readSession(file);
+        if (entries.length === 0)
+            return;
+        const lastCheckpoint = [...entries].reverse().find((entry) => entry?.type === "checkpoint");
+        let lastFactSeq = 0;
+        for (const entry of entries) {
+            if (typeof entry?.seq === "number" && entry.seq > lastFactSeq)
+                lastFactSeq = entry.seq;
+        }
+        saveProjectCheckpoint(projectCwd, {
+            sessionFile: file,
+            lastFactSeq,
+            epoch: factsContentHash(entries),
+            activeFiles: Array.isArray(lastCheckpoint?.activeFiles) ? lastCheckpoint.activeFiles : [],
+        });
+    };
     const append = (entry) => {
         if (closed || !loggingEnabled())
             return 0;
@@ -146,15 +165,21 @@ function openLog(id, file, meta) {
             return lastError;
         },
         checkpoint() {
-            if (degraded || !loggingEnabled())
-                return;
+            if (degraded)
+                return { ok: false, readbackVerified: false, error: "session logging is degraded" };
+            if (!loggingEnabled())
+                return { ok: false, readbackVerified: false, error: "session logging is disabled" };
             try {
                 ensureProjection(file);
+                persistProjectCheckpoint();
                 fsyncPath(file);
                 fsyncPath(projectionPath(file));
+                return { ok: true, readbackVerified: true };
             }
-            catch {
-                // checkpoint is best effort; the fact stream remains authoritative
+            catch (err) {
+                const error = String(err?.message ?? err);
+                process.stderr.write(`[fastcode] checkpoint failed for ${file}: ${error}\n`);
+                return { ok: false, readbackVerified: false, error };
             }
         },
         close(info = {}) {
@@ -185,6 +210,7 @@ function openLog(id, file, meta) {
                 // Snapshot + manifest are written while the facts still exist;
                 // pruning later keeps this verified copy.
                 ensureProjection(file);
+                persistProjectCheckpoint();
                 fsyncPath(file);
                 fsyncPath(projectionPath(file));
                 pruneSessions();

@@ -2,6 +2,20 @@
 
 本文件记录每个版本的用户可见变化。逐项的技术修复明细见 [PATCHES.md](PATCHES.md)。
 
+## 0.1.9-beta.5（未发布，工作树；上一版 GitHub prerelease 为 0.1.9-beta.4）
+
+> 状态：`package.json` = `0.1.9-beta.5`（未提交/未发布；上一版 tag `v0.1.9-beta.4`、GitHub prerelease 已发布；npm 未发布）。
+> 验证（Windows）：smoke **651/651**、CLI **38/38**、hook **13/13**、security **25/25**、bundle **2,308,833**；Termux（2026-12-19，Node v24.23.0）：smoke **672/672**、security **26/26**；Linux/POSIX 未另跑。
+>
+> 逐项技术明细见 `PATCHES.md`；recovery/事件/流式等契约以 `docs/ARCHITECTURE.md`、`docs/MODULES.md` 为准。
+
+- **52 修复回归（工作树）**：projection notice 配对/schema v2、permission 未知键警告、B04/B05 单 walker/截断、summary 按状态分类、`replace_in_file` 默认单匹配、patch 回滚可审计、doctor 限值、read/grep/read_many 截断与逐文件状态、shell 状态统一到 `code` 轴（B08 `BUSY/TIMEOUT/ABORTED/UNKNOWN`）、rawRef/`read_file raw://` 回读、sessions show latest、auth v1 脱敏、空 config export 失败、headless log help、`B25` rawRef 回读；`B24` 输入闪跳按用户决定暂列未解决；`B11` 结构修复仍待真机 PTY 复验；Termux 实测发现并修复 `atomic-file` 临时文件需显式 `chmod`，避免 umask 077 把 patch 0755 变成 0700（#51）。
+- **恢复/会话**：`RecoveryDecision`（start/resume/restart/version/epoch/readbackVerified/completedSteps/failureReason/settledToolCalls）、`recovery-diff` 工件漂移矩阵、`recovery-validation` schema/配额/路径/completion 校验、project-checkpoint 按 `cwdDigest` 持久化、plan cursor 绑定工件校验、projection cache-ahead 强制重建、resume stale tool 结算为 `INTERRUPTED/doNotRetry`、恢复上下文 `untrustedContext` 固定警告、facts 删除 projection 后可重建。
+- **流式/重试/防重**：`runStream` 默认单次尝试（显式 `maxRetries` 有界），`retry` durable fact 在 backoff 前写入；请求前 `request_checkpoint` + checkpoint/fsync，失败阻断模型请求；取消在工具派发前产出规范 `ABORTED`；重复输出 guard（`FASTCODE_REPETITION_GUARD=warn|stop|off`、`FASTCODE_REPETITION_MIN_REPEATS/MIN_CHARS`）；replay guard 支持 gap/confirm/keepalive；partial tool arguments 不执行；`maxStepsSummary` 开启时 max steps 追加一次无工具文本总结并保持 `max_turns`。
+- **边界/策略**：cache breakpoint policy（tools/system/tail、4 预算、manual hints 保留）、system prompt 确定性装配与发送前校验、wire message 边界校验与内部字段剥离、附件 path/uri/mediaType 校验（无媒体能力 provider 拒绝发送）、token pressure 从 durable facts 重放且仅同 envelope 复用 provider usage、显式 context refs（有界/不可变/不自动读文件）、session ownership（active/join/wake/interrupt/awaitIdle）、StepLedger 幂等步骤去重、event clone/tags/seq 与 v1 conformance、event feed overflow/encoding 显式错误帧。
+- **工程门禁**：新增 `check-boundaries.mjs`、`test-manifest.mjs`、`check-build-graph.mjs`、`eval-runtime.mjs`（含 `--session-log`）、`check-schema-drift.mjs`；纳入 `npm run check` / CI；`highlight.js` 提升为直接依赖；packed-install SDK 导出检查。
+- **文档/预留**：新增 `docs/THREAT_MODEL.md`、`docs/RESERVED_SLOTS.md`；`54_拆分` REQ-YQ 01–103 登记完成；R 预留槽位仅文档/接口边界，默认关闭、不新增运行时依赖。
+
 ## 0.1.9-beta.4（2026-12-11，GitHub prerelease 已发布；npm 未发布）
 
 > 状态：`package.json` = `0.1.9-beta.4`；tag `v0.1.9-beta.4`；GitHub prerelease 已发布（4 个附件，Release workflow 构建）；npm 未发布。包含 D3/48 工具入口、T01–T08 测试扩展、CI polish 与 packed-install。

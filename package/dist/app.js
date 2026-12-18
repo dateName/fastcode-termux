@@ -1080,6 +1080,48 @@ export const App = ({ initialPrompt, resume, ui = "tty", longRun = false }) => {
                     recordApprovalFact(request, decision);
                     return decision;
                 },
+                sessionFile: sessionRef.current?.file,
+                saveRawOutput: (content, dropped) => sessionRef.current?.file
+                    ? saveRawOutput(sessionRef.current.file, sessionRef.current.nextSeq(), content, dropped)
+                    : undefined,
+                onRetry: (attempt) => {
+                    sessionRef.current?.append({
+                        type: "retry",
+                        attempt: attempt.attempt,
+                        delayMs: attempt.delayMs,
+                        error: redactSensitive(attempt.error).text,
+                    });
+                },
+                onRepetition: (hit) => {
+                    sessionRef.current?.append({
+                        type: "repetition",
+                        unitLength: hit.unitLength,
+                        repeats: hit.repeats,
+                        coveredChars: hit.coveredChars,
+                        mode: hit.mode,
+                        sample: redactSensitive(hit.unit).text,
+                    });
+                },
+                beforeRequest: (request) => {
+                    const session = sessionRef.current;
+                    if (!session || !loggingEnabled())
+                        return { ok: true };
+                    const seq = session.append({
+                        type: "request_checkpoint",
+                        turn: request.turn,
+                        providerId: request.providerId,
+                        model: request.model,
+                        system: request.system ? redactSensitive(request.system).text : undefined,
+                        messages: redactDeep(request.messages),
+                        toolNames: request.toolNames,
+                    });
+                    if (!seq)
+                        return { ok: false, error: session.lastError() ?? "session log write failed" };
+                    const checkpoint = session.checkpoint?.();
+                    return checkpoint && !checkpoint.ok
+                        ? { ok: false, error: checkpoint.error ?? "checkpoint failed" }
+                        : { ok: true };
+                },
                 onDelta: (delta, full) => {
                     if (!sawDeltaRef.current) {
                         sawDeltaRef.current = true;
@@ -1109,8 +1151,11 @@ export const App = ({ initialPrompt, resume, ui = "tty", longRun = false }) => {
                             keepMessages: ev.keptMessages,
                             reason: ev.reason === "heap" ? "heap" : ev.reason === "anchor" ? "anchor" : "threshold",
                         });
-                        if (ev.reason === "anchor")
-                            sessionRef.current?.checkpoint?.();
+                        if (ev.reason === "anchor") {
+                            const checkpoint = sessionRef.current?.checkpoint?.();
+                            if (checkpoint && !checkpoint.ok && checkpoint.error)
+                                pushVisualSystem(`[checkpoint] failed: ${checkpoint.error}`);
+                        }
                         lastCompactionRef.current = { source: ev.source, summaryRef: ev.summaryFile ?? null };
                         pushSystem(`[context compacted] ${ev.beforeTokens} → ${ev.afterTokens} tokens (${ev.reason}); recent turns kept.` +
                             (ev.summaryFile ? `\nSummary: ${ev.summaryFile}` : ""));
@@ -1139,9 +1184,7 @@ export const App = ({ initialPrompt, resume, ui = "tty", longRun = false }) => {
                         const safeOutput = redactSensitive(ev.output).text;
                         const safeDiffs = ev.diffs ? redactDeep(ev.diffs) : undefined;
                         toolResultsRef.current.set(ev.id, { output: safeOutput, diffs: safeDiffs });
-                        const collection = ev.rawOutput && sessionRef.current?.file
-                            ? saveRawOutput(sessionRef.current.file, sessionRef.current.nextSeq(), ev.rawOutput, ev.droppedChars)
-                            : undefined;
+                        const collection = ev.collection;
                         sessionRef.current.append({
                             type: "tool_result",
                             id: ev.id,
@@ -1192,6 +1235,7 @@ export const App = ({ initialPrompt, resume, ui = "tty", longRun = false }) => {
                         break;
                     }
                     case "usage":
+                        sessionRef.current.append({ type: "usage", usage: ev.usage, ...(ev.envelope ? { envelope: ev.envelope } : {}) });
                         if (ev.usage.inputTokens)
                             setTotalIn((n) => n + (ev.usage.inputTokens ?? 0));
                         if (ev.usage.outputTokens)
@@ -1227,6 +1271,7 @@ export const App = ({ initialPrompt, resume, ui = "tty", longRun = false }) => {
                     case "checkpoint":
                         sessionRef.current.append({
                             type: "checkpoint",
+                            schemaVersion: 1,
                             turn: ev.turn,
                             cwd: ev.cwd,
                             providerId: ev.providerId,

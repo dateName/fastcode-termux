@@ -79,7 +79,8 @@ export function parsePatch(patch) {
                     continue;
                 }
                 if (row.startsWith("@@")) {
-                    current = { lines: [] };
+                    const header = /^@@\s*-(\d+)/.exec(row);
+                    current = header ? { lines: [], oldStart: Number(header[1]) } : { lines: [] };
                     hunks.push(current);
                     i += 1;
                     continue;
