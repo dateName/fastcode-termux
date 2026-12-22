@@ -38,6 +38,7 @@
 | theme | 主题 id | fastcode |
 | language | UI 语言：`en` / `zh`（接受 `zh-CN` 等前缀）；`FASTCODE_LANG` 优先 | en |
 | agentMode | 是否允许本地工具（shell/读写文件） | true |
+| compactionEnabled | 是否自动压缩上下文（`/autocompact` 修改；`FASTCODE_COMPACTION` 显式设置优先） | true |
 | diffPreview | 审批/执行结果展示 unified diff；持久化配置，默认开启 | true |
 | systemPrompt | 系统提示 | 内置 |
 | enabledSkills | 启用的技能名数组 | [] |
@@ -92,9 +93,11 @@ HTTP SSE 正常结束但未收到 `[DONE]` / `finish_reason`（Anthropic 为 `me
 
 ### 本地压缩
 
-默认在 `estTokens > 0.7 × model-meta.contextWindow` 时压缩：保留首条 user 消息和最近 6 轮（12 条消息），
-中间区生成摘要并写入 `~/.fastcode/sessions/summary-*.md`。
+默认阈值取 `min(0.7 × model-meta.contextWindow, contextWindow - FASTCODE_COMPACTION_RESERVE_TOKENS)`；`reserveTokens` 默认 16384，避免把预留输出窗口也压到临界。保留首条 user 消息和最近 6 轮（12 条消息），
+切点会避开 assistant(toolCalls)+tool 配对与 legacy 工具结果，并保护最新用户请求；被摘要的中间区写入 `~/.fastcode/sessions/summary-*.md`，同时把被丢弃的完整中间历史脱敏归档到 `summary-*.archive.md`（`archiveRef` 随 `compacted` fact 记录；旧的 summary/archive 由 stale ref 清理）。`compacted` fact 记录 `firstKeptSeq`（可映射时）与 `recovery:"overflow"`（若因上下文超限恢复）。
 heapUsed 超过 `FASTCODE_HEAP_LIMIT_MB`（默认 220）时即使未到阈值也会强制压缩。
+`FASTCODE_COMPACTION_MIN_RECLAIM_TOKENS` 默认 0；设为正数时只有实际回收 token 达到该值才提交替换（否则 noop，不写 summary/archive，结果带 `skipReason`）。noop 结果可区分 `disabled`/`below_threshold`/`no_safe_range`/`min_reclaim_not_met`；summary/archive 写失败分别标 `summaryWriteFailed`/`archiveWriteFailed`，摘要 marker 同时带 `Archive file:` 供回溯。单次 run 连续失败达到 `FASTCODE_COMPACTION_FAILURE_LIMIT`（默认 3）后打开 breaker，暂停后续自动压缩并发出 notice；成功压缩重置计数。压缩时保留最新 `[plan]` system 消息不进入摘要，并在 summary marker 中附带当前 active files 与被丢弃中间消息的 attachment 引用（各最多 20 个、脱敏）；skills/plugins 位于 system prompt，不随 history 压缩丢失，供压缩后继续工作。开启 `FASTCODE_COMPACTION_MODEL_SUMMARY=1` 时，runner 先走 cache-safe summary request 调模型生成摘要并按 maxSummaryTokens 截断，usage/cost 计入会话；空摘要、调用失败或取消回退本地摘要（取消仍优先终止）。`/compact archive <seq|latest> [index]` 可安全读取 `summary-*.archive.md`（限制在 sessions 目录内，仅接受 archive 命名；输出有界/消息预览）。
+上下文超限/长度错误在未产生部分输出的情况下允许一次 force compact-and-retry（同一 turn；有部分输出、取消或再次失败时直接返回原错误，不无限重试）。
 `serverCompactionAware` 且收到服务端 opaque state 时不生成本地摘要，避免两份历史混用。当前运行链路未传
 `serverOpaqueState`，因此 `FASTCODE_SERVER_COMPACTION=1` 实际不会改变压缩行为（仅为实验性预留）。
 摘要 section 顺序为 Notes → Outcomes → Files touched → Requests → Actions；条目超限会追加
@@ -110,6 +113,17 @@ heapUsed 超过 `FASTCODE_HEAP_LIMIT_MB`（默认 220）时即使未到阈值也
       "providerId": "deepseek",
       "model": "deepseek-flash"
     }
+
+### 上下文预算与请求 checkpoint
+
+- 工具输出进入 history 前按 `lib/model-meta.ts` 估算 token；默认超过 **50K tokens** 时，完整输出保存为 session 可校验 artifact（`rawRef`/sidecar `sha1_8`），history 只保留**头 5 行 + 尾 5 行、每行最多 1000 字符**的 preview，并附 `read_file raw://<rawRef>` 指引。结构化 `diffs`/`receipt(s)`/`check` 等字段保留。
+- 若 raw 保存失败（配额/过大/写失败），保留 bounded 原文并给出结构化 warning，不伪造 `rawRef`；保存成功时 `rawRef` 可用 `/facts show <seq>` 或 `read_file raw://` 回读。旧 `raw-output` 30K 字符 spill 行为仍保留，50K token 阈值触发时强制落盘。
+- `request_checkpoint` 默认 **compact**：每轮只写 `version:2`、`systemHash`、`historyHash`、`messageCount`、`toolNames`、`fromFactSeq/toFactSeq` 与 `deltaFromCheckpointSeq`，不再重复保存完整 messages；`FASTCODE_REQUEST_CHECKPOINT_MODE=full` 可切回完整快照排障模式（同样带 version/mode 并脱敏）。旧 JSONL 中无 `version/mode` 的 checkpoint 继续按 legacy-full 读取，不重写旧文件，不强制迁移。
+- `doctor` 打印当前 tool-result token 阈值、preview 行/字符参数与 request_checkpoint 模式。
+- prompt cache：runner 按 provider/model/system/toolNames 生成稳定 `promptCacheKey`（不含 request id/时间/每轮消息）；`maxStepsSummary` 最终总结走 cache-safe summary request（前缀不变、仅尾部追加 instruction、带同一 promptCacheKey）；压缩摘要仍为本地确定性摘要；OpenAI provider 仅在自身 capability 开启时发送 `prompt_cache_key`，Anthropic 在收到 key 时把 system 转为带 `cache_control:{type:"ephemeral"}` 的文本块，其余 OpenAI-compatible/自动前缀缓存 provider 不改请求体；`FASTCODE_PROMPT_CACHE=0` 可关闭。
+- raw artifact 采用按 mtime 的 best-effort 过期清理（默认 30 天，`FASTCODE_RAW_OUTPUT_RETENTION_DAYS=0` 关闭；不跟随 symlink、不越界；仍被所属 session JSONL 引用的 artifact 即使过期也保留）；单条 session entry 超过 `FASTCODE_SESSION_ENTRY_WARN_BYTES`（默认 1MB）时只告警不截断；headless 在已有 `rawRef` 时不再重复把完整 `rawOutput` 写入日志。
+- 压缩压力触发后、生成摘要前，L1 无模型清理（`FASTCODE_L1_CLEANUP`，默认开）会把最新人类 user 消息之前、超过 `FASTCODE_L1_CLEANUP_MIN_TOKENS`（默认 2000）的旧 native `role:"tool"` 结果替换为带工具名/目标/字符数/rawRef 的 `[cleared: ...]` 占位；保留最近 `FASTCODE_L1_CLEANUP_KEEP_RECENT`（默认 5）条工具结果，跳过 write/append/replace/apply_patch；清理项以 `tool_result_cleared` fact 持久化，resume 时投影应用同一占位（原始 `tool_result` fact 仍保留）。
+- 自动/手动压缩替换 history 前，runner 通过 `beforeCompaction` 提供轻量 `compaction_checkpoint`（turn/cwd/provider/model/activeFiles/messageCount/最近用户请求预览，脱敏；并由调用方附加 `context-ledger`：goals/decisions/done/pending/verified/unverified/current/coveredSeq）供恢复辅助；它不是投影/恢复的唯一事实源，失败不阻断压缩。
 
 ### 2.2 声明式权限
 
@@ -309,11 +323,25 @@ Key 输入时终端以 `*` 掩码显示。↑/↓、Enter 和数字键可操作�
 | FASTCODE_ALLOW_SHARED_STORAGE | 设为 0 关闭 Termux 默认放行的 ~/storage/shared |
 | FASTCODE_TOOL_OUTPUT_LIMIT | 工具输出上限（字符），默认 30000，边产边截断 |
 | FASTCODE_TOOL_MESSAGE_LIMIT | 单条 tool 消息进入历史的硬上限（字符），默认 1000000；各工具自身限额之外的最终兜底 |
+| FASTCODE_TOOL_RESULT_TOKEN_LIMIT | 单次工具输出估算 token 超过该值（默认 50000）时强制写入 raw artifact，并用头尾 preview + `rawRef` 替换进入 history 的文本；小于阈值的旧行为不变 |
+| FASTCODE_TOOL_RESULT_PREVIEW_LINES | offload 后保留的头/尾行数（默认 5，即头 5 行 + 尾 5 行） |
+| FASTCODE_TOOL_RESULT_PREVIEW_LINE_CHARS | offload preview 中每行最多字符数（默认 1000）；超长单行保留开头并附 omitted 标记 |
+| FASTCODE_REQUEST_CHECKPOINT_MODE | `compact`（默认）或 `full`；compact 在 `request_checkpoint` 只写 system/history hash、messageCount、toolNames 与 fact seq 区间/增量引用；full 保留 system + 脱敏 messages 完整快照；旧 JSONL 无 version/mode 按 legacy-full 只读兼容 |
+| FASTCODE_RAW_OUTPUT_RETENTION_DAYS | raw artifact 过期清理天数，默认 30；设为 0 关闭；仅清理 `sessions/outputs/<session>/` 下过期且未被所属 session JSONL 引用的普通文件，不跟随/删除 symlink，失败不影响会话 |
+| FASTCODE_SESSION_ENTRY_WARN_BYTES | 单条 session JSONL 记录的软告警字节阈值，默认 1000000；超过时 stderr 告警一次（按类型）但不截断/不丢字段；设为 0 关闭告警 |
+| FASTCODE_PROMPT_CACHE | prompt cache 路由/缓存控制开关，默认开；设为 0/false 关闭 runner 生成稳定 promptCacheKey 与 Anthropic cache_control |
 | FASTCODE_SESSION_LOG | 设为 0 关闭 JSONL 会话落盘 |
 | FASTCODE_SESSION_CACHE_MB | 会话缓存上限 MB，默认 256，超出先删最旧 |
 | FASTCODE_FSYNC | 1 强制 checkpoint 后 fsync；0 关闭；不设时仅在 `$FASTCODE_HOME` 位于 `/sdcard`、`/storage/emulated` 下启用。会话 close（含 `/exit`）仍会对 JSONL 与 projection 做 best-effort fsync |
-| FASTCODE_COMPACTION | 设为 0 关闭本地历史压缩 |
+| FASTCODE_COMPACTION | 设为 0 关闭本地历史压缩；设为 1 强制启用；未设置时跟随 `config.json` 的 `compactionEnabled`（默认 true） |
 | FASTCODE_COMPACTION_RATIO | 本地 token 阈值比例，默认 0.7（取值 0–1） |
+| FASTCODE_COMPACTION_RESERVE_TOKENS | 扣减的预留输出 token，默认 16384；阈值取 `min(ratio×window, window-reserve)`（≥1） |
+| FASTCODE_COMPACTION_MIN_RECLAIM_TOKENS | 压缩最小实际回收 token，默认 0（关闭检查）；正数时不达标返回 noop、不写 summary 文件 |
+| FASTCODE_COMPACTION_FAILURE_LIMIT | 单次 run 内连续压缩失败（no_safe_range/min_reclaim_not_met/summary 或 archive 写失败/overflow recovery 跳过）达到该值后打开熔断，暂停后续自动压缩并提示；默认 3，0 关闭熔断 |
+| FASTCODE_COMPACTION_MODEL_SUMMARY | 1/true 开启可选的模型摘要压缩：压缩前以 cache-safe summary request（不改前缀、尾部追加 instruction、带 promptCacheKey）调用模型，摘要 usage 计入统计；空/失败/取消回退本地摘要；默认 off |
+| FASTCODE_L1_CLEANUP | 压缩压力确认后的 L1 无模型旧工具结果清理，默认开；设为 0/false 关闭 |
+| FASTCODE_L1_CLEANUP_KEEP_RECENT | 保留最近 N 条 native 工具结果不清理，默认 5 |
+| FASTCODE_L1_CLEANUP_MIN_TOKENS | 单个旧工具结果估算 token 超过该值才清理，默认 2000 |
 | FASTCODE_COMPACTION_KEEP_TURNS | 压缩后保留的“轮”数，默认 6（实际按 2×N 条消息） |
 | FASTCODE_COMPACTION_SUMMARY_TOKENS | 摘要 token 预算，默认 1500；超出时按行截断并保留 marker |
 | FASTCODE_HEAP_LIMIT_MB | heap 强制压缩阈值（MB），默认 220 |
@@ -376,7 +404,9 @@ OpenAI 兼容端点通常不返回窗口大小/计价，因此静态表是压缩
 键可以是 `provider/model`、旧的 `provider::model` 或裸模型 id；用户覆盖优先于内置表。
 未知模型回退到 `contextWindow: 32768`、`charsPerToken: 2.5`，不抛错。
 `doctor` 的 `model price` 行显示计价、`source`（override/built-in/default）与内置快照日期；
-未配置 pricing 的模型仍不会累计 `costUsd`，`FASTCODE_COST_BUDGET_USD` 需要已知或覆盖 pricing 才会触发。
+未配置 pricing 的模型仍不会累计 `costUsd`，而是标记 `costUnknown`：StatusBar 显示 `cost:unknown`、`/cost` 显示 `unknown (pricing unavailable)`、NDJSON usage 帧输出 `cost_usd:null` + `cost_unknown:true`；`FASTCODE_COST_BUDGET_USD` 需要已知或覆盖 pricing 才会触发。
+provider usage 会把 `cachedInputTokens`（input 子集）、`cacheCreationInputTokens`、`reasoningTokens`（output 子集）分桶记录，不把缓存/推理 token 重复加总。
+`doctor` 的 `usage cache` 行与 `eval-runtime --session-log` 汇总最近会话的请求数、input/output、cached、cacheWrite、reasoning、cache hit rate、未知成本请求数；若最近一次 usage 未报告 cache 或 cached=0，会基于最近两个 compact `request_checkpoint` 给出 `cacheMissReason`（`system_changed`/`tools_changed`/`history_rewritten`/`prefix_stable_cache_miss` 等，仅诊断提示，不改变请求）。
 `replace_in_file`/`write_file` 的 tool_result 额外带 `oldText/newText/changedStartLine/oldLineCount/newLineCount/diffTruncated`；`--ui json` 对应 `old_text/new_text/changed_start_line/old_line_count/new_line_count/diff_truncated`，文本上限约 16KB。
 
 循环检测按工具副作用分阈值（D-02）：只读工具 6 次、副作用工具 3 次（最近 5 次调用窗口）。
@@ -677,7 +707,9 @@ API Key 也可由环境变量提供：`DEEPSEEK_API_KEY`、`ANTHROPIC_API_KEY`�
 | `/plugin [list\|import <path> [name]\|enable [name]\|disable [name]\|remove <name>\|info [name]]` | 常驻插件；`enable/disable/info` 省略名字时打开选择器 | `/plugin enable` |
 | `/skills [list\|search <q>\|install <id\|owner/repo\|url> [--force]\|uninstall <name>\|enable [name]\|disable [name]\|info [name]\|verify [name]\|registry <url>]` | 技能管理；`enable/disable/info` 省略名字时打开选择器 | `/skills info` |
 | `/clear` (`/cls`) | 清空当前会话历史并写 `cleared` fact | `/clear` |
-| `/compact [list\|clean <seq\|all>]` | 强制压缩并写 `compacted` fact；`list` 列压缩记录；`clean` 删摘要文件 | `/compact list` |
+| `/compact [status\|list\|clean <seq\|all>\|archive <seq\|latest> [index]]` | 强制压缩并写 `compacted` fact；`status` 查看阈值/reserve/checkpoint 模式/L1/最近 compacted；`list` 列压缩记录；`clean` 删摘要文件；`archive` 安全读取脱敏归档（无 index 返回预览/消息数，有 index 返回指定消息） | `/compact archive latest` |
+| `/autocompact [on\|off\|status]` | 开关/查看自动压缩（无参打开选择器）；持久化到 `config.json.compactionEnabled` | `/autocompact status` |
+| `/status` | 汇总 provider/model、agent/compaction 开关、context/阈值、checkpoint 模式、L1、最近会话 usage/cache/cost unknown 状态 | `/status` |
 | `/facts show <seq>` / `/facts provenance` | 打印某条事实的完整 raw 输出 / 打印最新 provenance 报告 | `/facts show 12` |
 | `/context` | 当前 token 估算、压缩阈值、heap、指令来源 | `/context` |
 | `/revert <n>` (`/undo`) | 删除第 n 条 user 消息及之后并重建投影；`--files` 未实现 | `/revert 2` |

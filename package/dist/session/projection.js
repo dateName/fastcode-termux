@@ -119,6 +119,15 @@ function legacyMessages(facts) {
         .map((fact) => ({ role: fact.role, content: fact.content }));
 }
 export function factsToMessages(facts) {
+    const clearedToolResults = new Map();
+    for (const fact of facts) {
+        if (fact?.type !== "tool_result_cleared" || !Array.isArray(fact.entries))
+            continue;
+        for (const entry of fact.entries) {
+            if (entry && typeof entry.toolCallId === "string" && entry.toolCallId && typeof entry.placeholder === "string")
+                clearedToolResults.set(entry.toolCallId, entry.placeholder);
+        }
+    }
     const calls = new Map();
     const pending = [];
     const messages = [];
@@ -160,14 +169,15 @@ export function factsToMessages(facts) {
             const id = String(fact.id ?? "");
             const call = calls.get(id) ?? { tool: fact.tool ?? "unknown" };
             calls.delete(id);
+            const output = clearedToolResults.get(id) ?? String(fact.output ?? "");
             if (nativeTurn) {
-                messages.push({ role: "tool", toolCallId: id, content: String(fact.output ?? ""), ...(typeof fact.seq === "number" ? { seq: fact.seq } : {}) });
+                messages.push({ role: "tool", toolCallId: id, content: output, ...(typeof fact.seq === "number" ? { seq: fact.seq } : {}) });
             }
             else {
                 pending.push({
                     call,
                     ok: Boolean(fact.ok),
-                    output: String(fact.output ?? ""),
+                    output,
                     ...(typeof fact.seq === "number" ? { seq: fact.seq } : {}),
                 });
             }
@@ -633,6 +643,22 @@ export function resumeSession(file, currentCwd = process.cwd()) {
     const reason = decisionReason || (rebuilt ? "Rebuilt projection from facts." : "Empty recovery state.");
     const divergence = buildRecoveryDiff(factsAfterRevert(facts), stored?.fingerprint, expected);
     const planCursor = bindPlanCursor(latestPlan(factsAfterRevert(facts)), divergence);
+    const latestCompactedFact = [...facts].reverse().find((fact) => fact?.type === "compacted");
+    const keepMessages = Number(latestCompactedFact?.keepMessages);
+    const firstKeptSeq = Number(latestCompactedFact?.firstKeptSeq);
+    const droppedFromSeq = Number(latestCompactedFact?.droppedFromSeq);
+    const droppedToSeq = Number(latestCompactedFact?.droppedToSeq);
+    const summaryCursor = latestCompactedFact
+        ? {
+            keepMessages: Number.isFinite(keepMessages) && keepMessages >= 0 ? Math.floor(keepMessages) : 0,
+            ...(Number.isFinite(firstKeptSeq) && firstKeptSeq > 0 ? { firstKeptSeq: Math.floor(firstKeptSeq) } : {}),
+            ...(Number.isFinite(droppedFromSeq) ? { droppedFromSeq: Math.floor(droppedFromSeq) } : {}),
+            ...(Number.isFinite(droppedToSeq) ? { droppedToSeq: Math.floor(droppedToSeq) } : {}),
+            ...(typeof latestCompactedFact.summaryRef === "string" ? { summaryRef: latestCompactedFact.summaryRef } : {}),
+            ...(typeof latestCompactedFact.archiveRef === "string" ? { archiveRef: latestCompactedFact.archiveRef } : {}),
+            ...(latestCompactedFact.recovery === "overflow" ? { recovery: "overflow" } : {}),
+        }
+        : undefined;
     const validation = validateRecoveryFacts(facts, meta.cwd);
     if (!validation.ok)
         warnings.push(`Recovery validation failed: ${validation.errors.join("; ")}`);
@@ -654,6 +680,7 @@ export function resumeSession(file, currentCwd = process.cwd()) {
         ...(failureReason ? { failureReason } : {}),
         divergence,
         planCursor,
+        ...(summaryCursor ? { summaryCursor } : {}),
         validation,
         readbackVerified,
         rebuilt,

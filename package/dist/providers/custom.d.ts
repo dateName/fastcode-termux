@@ -18,7 +18,11 @@ export declare const customProvider: {
             inputTokens?: number;
             outputTokens?: number;
             totalTokens?: number;
+            cachedInputTokens?: number;
+            cacheCreationInputTokens?: number;
+            reasoningTokens?: number;
             costUsd?: number;
+            costUnknown?: boolean;
         };
         delta: string;
         done: boolean;

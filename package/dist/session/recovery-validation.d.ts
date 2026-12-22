@@ -8,5 +8,6 @@ export interface RecoveryValidation {
     warnings: string[];
     completed: boolean;
     checkpointCount: number;
+    requestCheckpointCount: number;
 }
 export declare function validateRecoveryFacts(facts: any[], cwd: string): RecoveryValidation;

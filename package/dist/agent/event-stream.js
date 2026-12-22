@@ -228,7 +228,11 @@ export function serializeAgentEvent(event) {
                 event: "usage",
                 input_tokens: event.usage.inputTokens ?? 0,
                 output_tokens: event.usage.outputTokens ?? 0,
-                cost_usd: event.usage.costUsd ?? 0,
+                ...(event.usage.cachedInputTokens !== undefined ? { cached_input_tokens: event.usage.cachedInputTokens } : {}),
+                ...(event.usage.cacheCreationInputTokens !== undefined ? { cache_creation_input_tokens: event.usage.cacheCreationInputTokens } : {}),
+                ...(event.usage.reasoningTokens !== undefined ? { reasoning_tokens: event.usage.reasoningTokens } : {}),
+                cost_usd: event.usage.costUsd ?? null,
+                ...(event.usage.costUnknown ? { cost_unknown: true } : {}),
             };
         case "notice":
             return { event: "notice", text: event.text };

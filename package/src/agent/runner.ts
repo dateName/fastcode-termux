@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+﻿import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import type { ChatChunk, ChatMessage, NativeToolCall, Provider, ReasoningEffort, ToolSchema } from "../types.js";
 import type { ActiveFile } from "../session/log.js";
@@ -6,10 +6,12 @@ import type { CollectionMeta } from "../session/raw-output.js";
 import type { SideEffects, ToolCheckResult, ToolReceipt, ToolResult } from "./tools/types.js";
 import { estMessagesTokens, estTokens, estimateCostUsd, getModelMeta } from "../lib/model-meta.js";
 import { parseJsonObjectWithRepair, type StructuredDiff } from "../lib/values.js";
-import { compactMessages, DEFAULT_COMPACTION_CONFIG, type CompactionConfig } from "./compaction.js";
+import { compactMessages, DEFAULT_COMPACTION_CONFIG, isContextOverflowError, selectCompactionSlice, shouldCompact, type CompactionConfig } from "./compaction.js";
 import { isLoopExempt, isReadOnlyToolCall, toolCallFingerprint } from "./guards.js";
 import { boundToolMessage } from "./limits.js";
-import { rawCollectionHint } from "../session/raw-output.js";
+import { RAW_OUTPUT_THRESHOLD_CHARS, rawCollectionHint } from "../session/raw-output.js";
+import { buildToolResultPreview, contextBudgetConfigFromEnv, shouldEvictToolResult } from "./context-budget.js";
+import { pruneOldToolResults, toolResultPruneConfigFromEnv, type PrunedToolResultEntry } from "./tool-result-pruner.js";
 import { pairToolMessages } from "../session/projection.js";
 import { isNativeUnsupportedError, isToolPairingError, type ToolProtocol } from "./protocol-mode.js";
 import type { ApprovalResolver } from "./approval.js";
@@ -19,6 +21,8 @@ import { runStream, type RetryAttempt } from "./stream.js";
 import { detectRepetition, repetitionGuardOptionsFromEnv, type RepetitionHit } from "./repetition-guard.js";
 import { validatePromptText } from "./prompt-assembly.js";
 import { canonicalRequestEnvelope } from "./token-pressure.js";
+import { promptCacheKeyFor, promptCachingEnabled } from "./cache-policy.js";
+import { buildCacheSafeSummaryRequest } from "./summary-request.js";
 import { runAgentTool } from "./tools.js";
 
 export interface ToolCall {
@@ -59,10 +63,12 @@ export interface RunOptions {
     /** When maxTurns is reached, make one final no-tools text-summary request. */
     maxStepsSummary?: boolean;
     beforeRequest?: (request: RequestCheckpoint) => { ok: boolean; error?: string };
+    beforeCompaction?: (checkpoint: CompactionCheckpoint) => void;
+    onToolResultsPruned?: (entries: PrunedToolResultEntry[]) => void;
     requestApproval?: ApprovalResolver;
     forceAnchor?: boolean;
     sessionFile?: string;
-    saveRawOutput?: (content: string, droppedChars: number) => CollectionMeta | undefined;
+    saveRawOutput?: (content: string, droppedChars: number, options?: { force?: boolean }) => CollectionMeta | undefined;
 }
 
 export interface RequestCheckpoint {
@@ -72,6 +78,16 @@ export interface RequestCheckpoint {
     system?: string;
     messages: ChatMessage[];
     toolNames: string[];
+}
+
+export interface CompactionCheckpoint {
+    turn: number;
+    cwd: string;
+    providerId: string;
+    model: string;
+    activeFiles: ActiveFile[];
+    messageCount: number;
+    lastUserRequest?: string;
 }
 
 export type AgentStopReason =
@@ -100,9 +116,12 @@ export type AgentEvent =
         droppedCount?: number;
         droppedSeqUnmapped?: boolean;
         keptMessages: number;
+        firstKeptSeq?: number;
         reason: "threshold" | "heap" | "anchor";
         source: "local" | "server";
         summaryFile?: string;
+        archiveFile?: string;
+        recovery?: "overflow";
     }
     | { type: "assistant_raw"; text: string; toolCalls?: NativeToolCall[]; reasoning?: string }
     | { type: "assistant_text"; text: string }
@@ -205,11 +224,24 @@ export async function* runAgent(options: RunOptions): AsyncGenerator<AgentEvent,
     let forceAnchorPending = options.forceAnchor === true || ["1", "true", "yes", "on"].includes((process.env["FASTCODE_FORCE_ANCHOR"] ?? "").trim().toLowerCase());
     let fellBack = false;
     let pairRetried = false;
+    let overflowRecoveryAttempts = 0;
+    let consecutiveCompactionFailures = 0;
+    let compactionBreakerTripped = false;
+    const recordCompactionFailure = (limit: number, reason: string): string | undefined => {
+        consecutiveCompactionFailures += 1;
+        if (limit > 0 && consecutiveCompactionFailures >= limit && !compactionBreakerTripped) {
+            compactionBreakerTripped = true;
+            return reason;
+        }
+        return undefined;
+    };
     let activeSystem = options.system;
     const stableTools = options.tools
         ? Object.freeze(options.tools.map((schema) => JSON.parse(JSON.stringify(schema)))) as typeof options.tools
         : undefined;
     const repetitionOptions = repetitionGuardOptionsFromEnv();
+    const toolBudget = contextBudgetConfigFromEnv();
+    const l1PruneConfig = toolResultPruneConfigFromEnv();
     const activeFiles = new Map<string, ActiveFile>();
     for (let turn = 0; turn < maxTurns; turn += 1) {
         if (signal?.aborted) {
@@ -231,15 +263,115 @@ export async function* runAgent(options: RunOptions): AsyncGenerator<AgentEvent,
         const anchorLimit = Math.max(0, Math.floor(options.compaction?.anchorChars ?? 0));
         const anchorCooldown = Math.max(0, Math.floor(options.compaction?.anchorCooldownTurns ?? 3));
         const anchorDue = (forceAnchorPending || (anchorLimit > 0 && anchorChars >= anchorLimit)) && (lastAnchorTurn < 0 || turn - lastAnchorTurn >= anchorCooldown);
-        const compacted = compactMessages(history, options.compaction ?? DEFAULT_COMPACTION_CONFIG, {
+        const compactionSettings = options.compaction ?? DEFAULT_COMPACTION_CONFIG;
+        const compactionOptions = {
             contextWindow,
             providerId: provider.id,
             model,
             serverOpaqueState: options.serverOpaqueState,
+            activeFiles: Array.from(activeFiles.keys()),
             force: anchorDue,
             ...(anchorDue ? { forceReason: "anchor" as const } : {}),
-        });
+        };
+        const compactionDue = !compactionBreakerTripped && shouldCompact(history, compactionSettings, compactionOptions);
+        if (options.beforeCompaction && compactionDue) {
+            const lastUser = [...history].reverse().find((message) => message.role === "user")?.content ?? "";
+            try {
+                options.beforeCompaction({
+                    turn: turn + 1,
+                    cwd,
+                    providerId: provider.id,
+                    model,
+                    activeFiles: Array.from(activeFiles.values()),
+                    messageCount: history.length,
+                    lastUserRequest: lastUser.slice(0, 1_000),
+                });
+            }
+            catch {
+                // Emergency checkpoint is best-effort; compaction still proceeds.
+            }
+        }
+        if (compactionDue && l1PruneConfig.enabled) {
+            const pruned = pruneOldToolResults(history, l1PruneConfig, { providerId: provider.id, model });
+            if (pruned.changed) {
+                history = pruned.messages;
+                try {
+                    options.onToolResultsPruned?.(pruned.entries);
+                }
+                catch {
+                    // Persistence of L1 cleanup must not break the turn.
+                }
+            }
+        }
+        let compacted: ReturnType<typeof compactMessages> | undefined;
+        if (compactionDue && compactionSettings.modelSummaryEnabled) {
+            const selection = selectCompactionSlice(history, compactionSettings, compactionOptions);
+            if (selection) {
+                const summaryRequest = buildCacheSafeSummaryRequest({
+                    history,
+                    system: activeSystem,
+                    tools: protocol === "native" ? stableTools : undefined,
+                    promptCacheKey: promptCachingEnabled()
+                        ? promptCacheKeyFor({
+                            providerId: provider.id,
+                            model,
+                            system: activeSystem,
+                            toolNames: stableTools?.map((tool) => tool.function.name) ?? [],
+                        })
+                        : undefined,
+                    instruction: "Summarize the earlier conversation context for compaction. Preserve the user's goals, constraints, decisions, files and commands touched, errors or failures, and the next steps. Output only a concise structured markdown summary.",
+                });
+                try {
+                    const summaryStream = await runStream(provider, {
+                        model,
+                        messages: summaryRequest.messages,
+                        system: summaryRequest.system,
+                        ...(summaryRequest.promptCacheKey ? { promptCacheKey: summaryRequest.promptCacheKey } : {}),
+                        ...(summaryRequest.tools ? { tools: summaryRequest.tools } : {}),
+                        maxOutputTokens: compactionSettings.maxSummaryTokens,
+                    }, options.apiKey, {
+                        signal,
+                        idleTimeoutMs: options.idleTimeoutMs,
+                        maxRetries: 1,
+                    });
+                    if (signal?.aborted) {
+                        stopReason = "aborted";
+                        break;
+                    }
+                    const summaryText = stripToolCalls(summaryStream.text).trim();
+                    if (summaryText) {
+                        if (summaryStream.usage) {
+                            consumedInput += summaryStream.usage.inputTokens ?? 0;
+                            spentCost += summaryStream.usage.costUsd ?? 0;
+                            yield { type: "usage", usage: summaryStream.usage };
+                        }
+                        compacted = compactMessages(history, compactionSettings, { ...compactionOptions, summaryOverride: summaryText });
+                    }
+                    else {
+                        yield { type: "notice", text: "Model summary was empty; falling back to local summary." };
+                    }
+                }
+                catch (err) {
+                    if (signal?.aborted) {
+                        stopReason = "aborted";
+                        break;
+                    }
+                    yield { type: "notice", text: `Model summary failed; falling back to local summary: ${String((err as { message?: string })?.message ?? err).slice(0, 160)}` };
+                }
+            }
+        }
+        if (!compacted)
+            compacted = compactMessages(history, compactionSettings, compactionOptions);
         if (compacted.compacted) {
+            const writeFailure = compacted.summaryWriteFailed ? "summary_write_failed" : compacted.archiveWriteFailed ? "archive_write_failed" : undefined;
+            if (writeFailure) {
+                const tripped = recordCompactionFailure(compactionSettings.maxConsecutiveCompactionFailures, writeFailure);
+                if (tripped)
+                    yield { type: "notice", text: `Compaction breaker opened after ${consecutiveCompactionFailures} consecutive failures (last: ${tripped}).` };
+            }
+            else {
+                consecutiveCompactionFailures = 0;
+            }
             history = compacted.messages;
             if (compacted.reason === "anchor") {
                 anchorChars = 0;
@@ -257,11 +389,18 @@ export async function* runAgent(options: RunOptions): AsyncGenerator<AgentEvent,
                 ...(compacted.droppedToSeq !== undefined ? { droppedToSeq: compacted.droppedToSeq } : {}),
                 ...(compacted.droppedCount !== undefined ? { droppedCount: compacted.droppedCount } : {}),
                 ...(compacted.droppedSeqUnmapped ? { droppedSeqUnmapped: true } : {}),
+                ...(compacted.firstKeptSeq !== undefined ? { firstKeptSeq: compacted.firstKeptSeq } : {}),
                 keptMessages: compacted.keptMessages,
                 reason: compacted.reason ?? "threshold",
                 source: compacted.source === "server" ? "server" : "local",
                 summaryFile: compacted.summaryFile,
+                ...(compacted.archiveFile ? { archiveFile: compacted.archiveFile } : {}),
             };
+        }
+        else if (compactionDue && (compacted.skipReason === "no_safe_range" || compacted.skipReason === "min_reclaim_not_met")) {
+            const tripped = recordCompactionFailure(compactionSettings.maxConsecutiveCompactionFailures, compacted.skipReason);
+            if (tripped)
+                yield { type: "notice", text: `Compaction breaker opened after ${consecutiveCompactionFailures} consecutive failures (last: ${tripped}).` };
         }
         const promptTokens = estMessagesTokens(history, { providerId: provider.id, model }) +
             estTokens(activeSystem ?? "", { providerId: provider.id, model });
@@ -313,6 +452,14 @@ export async function* runAgent(options: RunOptions): AsyncGenerator<AgentEvent,
             messages: history,
             tools: protocol === "native" ? stableTools : undefined,
         });
+        const promptCacheKey = promptCachingEnabled()
+            ? promptCacheKeyFor({
+                providerId: provider.id,
+                model,
+                system: activeSystem,
+                toolNames: stableTools?.map((tool) => tool.function.name) ?? [],
+            })
+            : undefined;
         currentText = "";
         let resetNotice = "";
         let streamed;
@@ -322,6 +469,7 @@ export async function* runAgent(options: RunOptions): AsyncGenerator<AgentEvent,
                 messages: history,
                 system: activeSystem,
                 reasoningEffort: options.reasoningEffort,
+                ...(promptCacheKey ? { promptCacheKey } : {}),
                 ...(protocol === "native" && stableTools && stableTools.length > 0 ? { tools: stableTools } : {}),
             }, options.apiKey, {
                 signal,
@@ -343,6 +491,49 @@ export async function* runAgent(options: RunOptions): AsyncGenerator<AgentEvent,
                 break;
             }
             errorMessage = String(err?.message ?? err);
+            const partialBeforeRecovery = stripToolCalls(String((err as { partialText?: string })?.partialText ?? "")).trim();
+            if (!partialBeforeRecovery && overflowRecoveryAttempts < 1 && isContextOverflowError(err)) {
+                overflowRecoveryAttempts += 1;
+                const recovery = compactMessages(history, compactionSettings, { ...compactionOptions, force: true });
+                if (recovery.compacted) {
+                    const writeFailure = recovery.summaryWriteFailed ? "summary_write_failed" : recovery.archiveWriteFailed ? "archive_write_failed" : undefined;
+                    if (writeFailure) {
+                        const tripped = recordCompactionFailure(compactionSettings.maxConsecutiveCompactionFailures, writeFailure);
+                        if (tripped)
+                            yield { type: "notice", text: `Compaction breaker opened after ${consecutiveCompactionFailures} consecutive failures (last: ${tripped}).` };
+                    }
+                    else {
+                        consecutiveCompactionFailures = 0;
+                    }
+                    history = recovery.messages;
+                    yield {
+                        type: "compaction",
+                        beforeChars: recovery.beforeChars,
+                        afterChars: recovery.afterChars,
+                        beforeTokens: recovery.beforeTokens,
+                        afterTokens: recovery.afterTokens,
+                        droppedMessages: recovery.droppedMessages,
+                        ...(recovery.droppedFromSeq !== undefined ? { droppedFromSeq: recovery.droppedFromSeq } : {}),
+                        ...(recovery.droppedToSeq !== undefined ? { droppedToSeq: recovery.droppedToSeq } : {}),
+                        ...(recovery.droppedCount !== undefined ? { droppedCount: recovery.droppedCount } : {}),
+                        ...(recovery.droppedSeqUnmapped ? { droppedSeqUnmapped: true } : {}),
+                        ...(recovery.firstKeptSeq !== undefined ? { firstKeptSeq: recovery.firstKeptSeq } : {}),
+                        keptMessages: recovery.keptMessages,
+                        reason: recovery.reason ?? "threshold",
+                        source: recovery.source === "server" ? "server" : "local",
+                        summaryFile: recovery.summaryFile,
+                        ...(recovery.archiveFile ? { archiveFile: recovery.archiveFile } : {}),
+                        recovery: "overflow",
+                    };
+                    yield { type: "notice", text: "Context overflow detected; compacted history and retrying once." };
+                    turn -= 1;
+                    continue;
+                }
+                const tripped = recordCompactionFailure(compactionSettings.maxConsecutiveCompactionFailures, recovery.skipReason ?? "no_safe_range");
+                if (tripped)
+                    yield { type: "notice", text: `Compaction breaker opened after ${consecutiveCompactionFailures} consecutive failures (last: ${tripped}).` };
+                yield { type: "notice", text: `Context overflow recovery skipped: ${recovery.skipReason ?? "unknown"}.` };
+            }
             if (protocol === "native" && !pairRetried && isToolPairingError(errorMessage)) {
                 pairRetried = true;
                 history = pairToolMessages(history).messages;
@@ -514,22 +705,20 @@ export async function* runAgent(options: RunOptions): AsyncGenerator<AgentEvent,
                 yield { type: "tool_call", id, call, native: true };
                 const result: any = await runAgentTool(call, cwd, { signal, turn: turn + 1, requestApproval: options.requestApproval, sessionFile: options.sessionFile });
                 const rawOutput = String(result.rawOutput ?? result.output ?? "");
-                let collection: CollectionMeta | undefined;
-                if (rawOutput.length > 30_000 && options.saveRawOutput) {
-                    try {
-                        collection = options.saveRawOutput(rawOutput, Number(result.droppedChars ?? 0));
-                    }
-                    catch {
-                        collection = undefined;
-                    }
-                }
-                const rawRef = collection?.rawRef;
-                const baseOutput = typeof result.output === "string" ? boundToolMessage(result.output) : String(result.output ?? "");
-                const outputWithRawRef = baseOutput + rawCollectionHint(collection);
+                const prepared = prepareToolOutput({
+                    rawOutput,
+                    resultOutput: typeof result.output === "string" ? result.output : String(result.output ?? ""),
+                    droppedChars: Number(result.droppedChars ?? 0),
+                    providerId: provider.id,
+                    model,
+                    budget: toolBudget,
+                    saveRawOutput: options.saveRawOutput,
+                });
+                const { collection, rawRef, outputWithRawRef } = prepared;
                 trackSideEffects(activeFiles, result.sideEffects);
                 if (result.egress)
                     yield { type: "egress_denied", ...result.egress };
-                yield { type: "tool_result", id, call, ok: Boolean(result.ok), output: outputWithRawRef, ...toolResultMeta(result), ...(rawOutput.length > 30_000 ? { rawOutput } : {}), ...(rawRef ? { rawRef } : {}), ...(collection ? { collection } : {}), ...(result.droppedChars ? { droppedChars: result.droppedChars } : {}) };
+                yield { type: "tool_result", id, call, ok: Boolean(result.ok), output: outputWithRawRef, ...toolResultMeta(result), ...(prepared.includeRawOutput ? { rawOutput } : {}), ...(rawRef ? { rawRef } : {}), ...(collection ? { collection } : {}), ...(result.droppedChars ? { droppedChars: result.droppedChars } : {}) };
                 anchorChars += outputWithRawRef.length;
                 history = [...history, { role: "tool", toolCallId: id, content: redactSensitive(outputWithRawRef).text }];
                 executed.add(id);
@@ -671,23 +860,21 @@ export async function* runAgent(options: RunOptions): AsyncGenerator<AgentEvent,
             yield { type: "tool_call", id, call };
             const result: any = await runAgentTool(call, cwd, { signal, turn: turn + 1, requestApproval: options.requestApproval, sessionFile: options.sessionFile });
             const rawOutput = String(result.rawOutput ?? result.output ?? "");
-            let collection: CollectionMeta | undefined;
-            if (rawOutput.length > 30_000 && options.saveRawOutput) {
-                try {
-                    collection = options.saveRawOutput(rawOutput, Number(result.droppedChars ?? 0));
-                }
-                catch {
-                    collection = undefined;
-                }
-            }
-            const rawRef = collection?.rawRef;
-            const baseOutput = typeof result.output === "string" ? boundToolMessage(result.output) : String(result.output ?? "");
-            const outputWithRawRef = baseOutput + rawCollectionHint(collection);
+            const prepared = prepareToolOutput({
+                rawOutput,
+                resultOutput: typeof result.output === "string" ? result.output : String(result.output ?? ""),
+                droppedChars: Number(result.droppedChars ?? 0),
+                providerId: provider.id,
+                model,
+                budget: toolBudget,
+                saveRawOutput: options.saveRawOutput,
+            });
+            const { collection, rawRef, outputWithRawRef } = prepared;
             results.push({ call, ok: Boolean(result.ok), output: outputWithRawRef, sideEffects: result.sideEffects });
             trackSideEffects(activeFiles, result.sideEffects);
             if (result.egress)
                 yield { type: "egress_denied", ...result.egress };
-            yield { type: "tool_result", id, call, ok: Boolean(result.ok), output: outputWithRawRef, ...toolResultMeta(result), ...(rawOutput.length > 30_000 ? { rawOutput } : {}), ...(rawRef ? { rawRef } : {}), ...(collection ? { collection } : {}) };
+            yield { type: "tool_result", id, call, ok: Boolean(result.ok), output: outputWithRawRef, ...toolResultMeta(result), ...(prepared.includeRawOutput ? { rawOutput } : {}), ...(rawRef ? { rawRef } : {}), ...(collection ? { collection } : {}) };
             anchorChars += outputWithRawRef.length;
         }
         if (results.length > 0)
@@ -707,16 +894,26 @@ export async function* runAgent(options: RunOptions): AsyncGenerator<AgentEvent,
         stopReason = "max_turns";
     let maxStepsSummaryText = "";
     if (stopReason === "max_turns" && options.maxStepsSummary && !signal?.aborted) {
-        const summaryRequest = {
-            role: "user" as const,
-            content: "Maximum tool steps reached. Tools are disabled for this final turn. " +
+        const summaryRequest = buildCacheSafeSummaryRequest({
+            history,
+            system: activeSystem,
+            promptCacheKey: promptCachingEnabled()
+                ? promptCacheKeyFor({
+                    providerId: provider.id,
+                    model,
+                    system: activeSystem,
+                    toolNames: stableTools?.map((tool) => tool.function.name) ?? [],
+                })
+                : undefined,
+            instruction: "Maximum tool steps reached. Tools are disabled for this final turn. " +
                 "Provide a concise text summary of work completed, remaining work, and suggested next step.",
-        };
+        });
         try {
             const summaryStream = await runStream(provider, {
                 model,
-                messages: [...history, summaryRequest],
-                system: activeSystem,
+                messages: summaryRequest.messages,
+                system: summaryRequest.system,
+                ...(summaryRequest.promptCacheKey ? { promptCacheKey: summaryRequest.promptCacheKey } : {}),
             }, options.apiKey, {
                 signal,
                 idleTimeoutMs: options.idleTimeoutMs,
@@ -768,6 +965,44 @@ export async function* runAgent(options: RunOptions): AsyncGenerator<AgentEvent,
     if (finalText)
         history = [...history, { role: "assistant", content: finalText }];
     yield { type: "done", history, finalText, stopReason };
+}
+
+function prepareToolOutput(args: {
+    rawOutput: string;
+    resultOutput: string;
+    droppedChars: number;
+    providerId: string;
+    model: string;
+    budget: ReturnType<typeof contextBudgetConfigFromEnv>;
+    saveRawOutput?: RunOptions["saveRawOutput"];
+}): { outputWithRawRef: string; collection?: CollectionMeta; rawRef?: string; includeRawOutput: boolean } {
+    const offloadDue = shouldEvictToolResult(args.rawOutput, args.budget, { providerId: args.providerId, model: args.model });
+    const saveDue = args.rawOutput.length > RAW_OUTPUT_THRESHOLD_CHARS || offloadDue;
+    let collection: CollectionMeta | undefined;
+    if (saveDue && args.saveRawOutput) {
+        try {
+            collection = args.saveRawOutput(args.rawOutput, args.droppedChars, offloadDue ? { force: true } : undefined);
+        }
+        catch {
+            collection = {
+                outputChars: args.rawOutput.length,
+                droppedChars: args.rawOutput.length,
+                redacted: 0,
+                rulesetVersion: "unknown",
+                error: "write_failed",
+            };
+        }
+    }
+    const offloaded = offloadDue && Boolean(collection?.rawRef);
+    const baseOutput = offloaded
+        ? buildToolResultPreview(args.rawOutput, args.budget)
+        : boundToolMessage(args.resultOutput);
+    return {
+        outputWithRawRef: baseOutput + rawCollectionHint(collection),
+        collection,
+        rawRef: collection?.rawRef,
+        includeRawOutput: saveDue,
+    };
 }
 
 function positive(value: number | undefined, fallback: number): number {

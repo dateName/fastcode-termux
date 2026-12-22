@@ -1067,3 +1067,35 @@ node scripts/verify-artifacts.mjs # 5 guard markers in cli.js + guards.js, bundl
 - **验证**：`npm run check` PASS；Windows smoke **651/651**、CLI **38/38**、hook **13/13**、security **25/25**、schema drift PASS；Termux（2026-12-19，Node v24.23.0）smoke **672/672**、security **26/26**、`--version`=`0.1.9-beta.5`、live provider 单轮 OK；bundle **2,308,833**；Linux/POSIX 未另跑。
 - **Termux 发现并修复**：`lib/atomic-file.ts` 临时文件写入后显式 `chmod` 目标 mode，避免 umask 077 下 patch 0755→0700；#51 通过。
 - **回滚/边界**：未提交；不发布 beta.5，不改上游 npm/tag；R 槽位不引入运行时依赖。
+
+## 2026-12-22 · 55 阶段 1：上下文预算 + request_checkpoint compact
+
+- **背景**：`yq.txt` / `fast_拼接.txt` 暴露全量 history 回灌和 `request_checkpoint` 每轮复制完整 messages 的 O(n²) 日志膨胀；按 55 号单（`config/55_拆分`）先落地阶段 1。
+- **改动**：
+  - 新增 `agent/context-budget.ts`：工具结果 token 估算、默认 50K 阈值、头/尾 5 行 + 每行 1000 字符 preview，环境变量可配并做非法回退。
+  - `agent/runner.ts` native/legacy 两路径统一：超阈值强制调用 `raw-output`（`force`）落盘并只把 preview + `rawRef` 写入 history；保存失败保留 bounded 原文并附结构化 hint，不伪造 rawRef。
+  - 新增 `session/request-checkpoint.ts`：`request_checkpoint` v2 默认 compact（system/history hash、messageCount、fact seq 区间/增量引用），`FASTCODE_REQUEST_CHECKPOINT_MODE=full` 保留脱敏完整快照；旧 JSONL 无 `version/mode` 按 legacy-full 兼容；app/headless/runtime 统一接入。
+  - `lib/diagnostics.ts` doctor 增加 context budget/checkpoint mode 字段；同步 CONFIGURATION/MODULES/ARCHITECTURE/CHANGELOG/PATCHES/VERIFICATION_BASELINE。
+- **A04/B02/B04 追加**：raw artifact 默认 30 天 best-effort 清理（`FASTCODE_RAW_OUTPUT_RETENTION_DAYS`，0 关闭、不跟随 symlink）；session entry 超 `FASTCODE_SESSION_ENTRY_WARN_BYTES`（默认 1MB）只告警不截断；headless 有 rawRef 时不重复写 rawOutput；runner `beforeCompaction` + app/headless/runtime 追加轻量 `compaction_checkpoint`（脱敏最近用户请求预览）。
+- **C01～C03 追加**：compaction 阈值 `min(ratio×window, window-reserveTokens)`（reserve 默认 16384）；`minReclaimTokens`、安全 tool-pair/最新用户切点、`firstKeptSeq` 游标；上下文超限且无部分输出时一次 force compact-and-retry（同 turn，事件/fact `recovery:"overflow"`），部分输出/取消/再次失败不重放。
+- **B05 追加**：新增 `session/context-ledger.ts`（facts 按 coveredSeq 增量折叠 goals/decisions/done/pending/verified/unverified/current，脱敏/裁剪）；app/headless/runtime 的 `compaction_checkpoint` 附带 ledger，headless metadata 省略 ledger；不替代 facts。
+- **C06 追加**：新增 `agent/tool-result-pruner.ts`（L1 只清最新 user 前旧 native tool 结果，保留最近 N 与 write/edit 工具）；`tool_result_cleared` fact + `projection` 占位恢复；`FASTCODE_L1_CLEANUP*` env；runner 在压力确认后摘要前执行。
+- **B03 追加**：`validateRecoveryFacts` 校验 compact `request_checkpoint` hash/fact 区间/delta 引用；`RecoveryDecision.summaryCursor` 暴露 summary 游标/archive/recovery。
+- **D02 追加**：provider usage 解析 cached/cache-write/reasoning 分桶；无 pricing 标 `costUnknown`；StatusBar/`/cost`/NDJSON usage 帧显示 unknown，不再把未知成本显示为 $0。
+- **D01 追加**：新增稳定 `promptCacheKeyFor`/`promptCachingEnabled`；OpenAI provider 能力开启时发送 `prompt_cache_key`；Anthropic 带 key 时 system 加 `cache_control:ephemeral`；其他 provider 不改请求体；`FASTCODE_PROMPT_CACHE` 可关闭。
+- **D03 追加**：新增 `session/usage-report.ts`（聚合 usage 分桶/hit rate/costUnknown/cacheMissReason）；doctor `usage cache` 与 `eval-runtime --session-log` 输出汇总和 miss 诊断；不改变请求。
+- **E02 追加**：`/compact status` 显示阈值/reserve/checkpoint 模式/L1 参数/最新 compacted 状态。
+- **C07/C08 部分追加**：`compactMessages` 增加 skipReason 与 summary/archive 写失败标记；summary marker 增加 Archive file 提示；overflow recovery 跳过原因 notice；状态辅助继续由 ledger/checkpoint 承担。
+- **E02 `/autocompact` 追加**：`compactionEnabled` 持久化到 config，`/autocompact on|off|status` 切换；`FASTCODE_COMPACTION` 显式设置优先。
+- **C07 breaker 追加**：新增 `maxConsecutiveCompactionFailures`（默认 3，`FASTCODE_COMPACTION_FAILURE_LIMIT`）；runner 对 no_safe_range/min_reclaim_not_met/写失败/overflow recovery 跳过计数，达到上限暂停自动压缩并提示，成功压缩重置。
+- **C08 追加**：压缩时保留最新 `[plan]` system 消息并排除出摘要区；summary marker 附带 active files（最多 20）摘要；runner 传入 activeFiles。
+- **C04 archive recall 追加**：`readCompactionArchive` 路径 containment + JSON 消息读取；`/compact archive <seq|latest> [index]` 输出有界预览/指定消息。
+- **A04 引用保护追加**：raw artifact 清理检查所属 session JSONL 的 rawRef 引用，引用存在则保留；引用消失后再删除；读取失败保守保留。
+- **C08 attachment 追加**：summary marker 提取被丢弃中间消息的 attachment path/uri（脱敏、最多 20）；skills/plugins 通过 system prompt 保持。
+- **E02 `/status` 追加**：汇总 runtime/context/compaction/checkpoint/L1/usage cache 状态。
+- **D04 部分追加**：新增 `summary-request.ts` cache-safe summary request；`maxStepsSummary` 使用该 builder（前缀不变+尾部 instruction+promptCacheKey）；压缩摘要仍为本地确定性摘要。
+- **D04 模型摘要 opt-in 追加**：`FASTCODE_COMPACTION_MODEL_SUMMARY=1` 时 runner 用 cache-safe request 调模型生成摘要，usage/cost 计入；空摘要/失败回退本地摘要、取消优先；默认仍为本地摘要。
+- **验证（Windows，2026-12-22）**：`npm run check` PASS（smoke **696/696**、CLI **38/38**、hook **13/13**、boundaries 190 files/735 imports、schema drift 15 tools/18 error codes），security **25/25**（2 SKIP），verify:artifacts PASS，bundle **2,340,761 bytes**；Termux/真实 provider 本轮未复跑。
+- **C04 追加**：被丢弃完整中间历史脱敏归档到 `summary-*.archive.md`（`archiveFile`/`archiveRef`，旧 summary/archive 纳入 stale 清理）；测试新增 55-C04 归档断言。
+- **未做/下一步**：55-D04 模型摘要路径当前为 opt-in 且失败回退本地摘要（未默认开启）；E02 `/status`、`/compact status`、`/autocompact` 已覆盖主要用户入口；其余为已知边界（legacy L1、跨会话 rawRef、hash 重放比对等）；C04 目前是人工 `/compact archive` recall，尚无模型工具级 recall；A04 只保护所属 session log 引用，跨会话引用未扫描；55-A04 目前按 mtime 清理，引用保护待后续；overflow 恢复当前只有一次/run；L1 目前只清理 native `role:"tool"`，legacy 工具结果未清理；B03 目前校验 hash 格式/fact 区间/delta 引用，尚未重放比对历史 hash 值。
+- **边界**：未 commit、未发布；旧 JSONL 不重写。

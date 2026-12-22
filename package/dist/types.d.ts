@@ -58,6 +58,8 @@ export interface ChatRequest {
     idleTimeoutMs?: number;
     /** Stable idempotency key reused across retries of the same logical request. */
     clientRequestId?: string;
+    /** Stable prefix-cache routing key; only providers with cache support use it. */
+    promptCacheKey?: string;
     /** Native function-calling schemas (auto mode only). */
     tools?: ToolSchema[];
 }
@@ -75,8 +77,16 @@ export interface ChatChunk {
         inputTokens?: number;
         outputTokens?: number;
         totalTokens?: number;
+        /** Cached/read subset of input tokens; never added on top of inputTokens. */
+        cachedInputTokens?: number;
+        /** Cache-write tokens reported separately by some providers. */
+        cacheCreationInputTokens?: number;
+        /** Reasoning subset of output tokens; never added on top of outputTokens. */
+        reasoningTokens?: number;
         /** Approximate cost in USD if known. */
         costUsd?: number;
+        /** True when provider usage was measured but no pricing source is known. */
+        costUnknown?: boolean;
     };
     /**
      * The provider returned one non-streaming JSON body whose `content` is
@@ -160,6 +170,7 @@ export interface SlashCommand {
 }
 export interface CommandCompaction {
     summaryRef?: string;
+    archiveRef?: string;
     source: "local" | "server" | "none";
     beforeTokens: number;
     afterTokens: number;
@@ -168,8 +179,10 @@ export interface CommandCompaction {
     droppedToSeq?: number;
     droppedCount?: number;
     droppedSeqUnmapped?: boolean;
+    firstKeptSeq?: number;
     keepMessages: number;
     reason?: "threshold" | "heap" | "manual" | "anchor";
+    recovery?: "overflow";
 }
 export interface CommandResult {
     /** Text rendered as a system message in the transcript. */
@@ -205,6 +218,8 @@ export interface AppStateSnapshot {
     history: ChatMessage[];
     systemPrompt: string;
     totalCostUsd: number;
+    costUnknown?: boolean;
+    compactionEnabled?: boolean;
     totalInputTokens: number;
     totalOutputTokens: number;
     enabledSkills: string[];
@@ -220,6 +235,7 @@ export interface AppActions {
     setModel(id: string): void;
     setTheme(id: string): void;
     setAgentMode(enabled: boolean): void;
+    setCompactionEnabled(enabled: boolean): void;
     setSystemPrompt(prompt: string): void;
     setSkillsRegistry(url: string): void;
     setReasoningEffort(effort: ReasoningEffort): void;

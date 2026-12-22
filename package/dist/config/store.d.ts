@@ -7,6 +7,8 @@ export declare const DEFAULT_CONFIG: {
     /** Persisted diff approval/output preview; defaults on. */
     diffPreview: boolean;
     agentMode: boolean;
+    /** Automatic local context compaction (also controlled by FASTCODE_COMPACTION). */
+    compactionEnabled: boolean;
     systemPrompt: string;
     enabledSkills: any[];
     enabledPlugins: any[];

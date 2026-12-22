@@ -1,6 +1,6 @@
 # 验证基线（唯一计数源）
 
-> 状态：2026-12-18；只记录“最近一次实际执行”的结果。
+> 状态：2026-12-22；只记录“最近一次实际执行”的结果（55 阶段 1：上下文预算/request_checkpoint compact；Termux 本轮未复跑）。
 > 门禁计数只证明不回归，不证明任务成功率；任务成效另见 39 号 §3。
 > 本文件是 smoke / security / bundle / POSIX / Termux 计数的**唯一真相源**；其他文档只引用本文件，不复制数字。
 > 版本号仍以 `package/package.json` 为唯一源；发布状态以 npm / GitHub 实际查询为准。
@@ -9,7 +9,7 @@
 
 | 项 | 结果 | 范围 / 备注 |
 |---|---|---|
-| Windows smoke | **651/651** | 2026-12-18 复跑，Windows，Node 24.20.0；含 H2 logPath + 48 工具契约 + 52 修复回归 + recovery decision/diff/validation/schema-quota/cache-ahead/stale-tools/plan-cursor + recovery action classification + logical-step idempotency + facts rebuild + untrusted-context warning + step/attempt side-effect once + independent retry/replay/repetition/continuation signals + transcript single-source reuse + event clone/tags/seq + event serialization purity/forward compatibility/version conformance + context-ref metadata-only safety + session ownership isolation + token pressure envelope reuse + max-steps no-tools summary + SDK Agent/Session/Connection boundary + checkpoint result/project-checkpoint + SDK abort/dispose idempotence/failure cleanup + guard config + loop advisory/stop layering + mock stream failure mapping/provider-neutral vocabulary + event-feed overflow/encoding frames + wire boundary/attachment validation + spill failure hints + cache policy + prompt assembly validation + repetition/replay guards + retry events/callbacks/single-attempt + stable run prefix + request checkpoint/aborted tool dispatch + usage facts + partial tool-call containment + raw artifact hash/memory separation |
+| Windows smoke | **696/696** | 2026-12-22 复跑，Windows，Node 24.20.0；含 55 阶段 1/A04/B02/B03/B04/B05、55-C01～C04/C06/C07/C08、55-D01/D02/D03/D04（opt-in 模型摘要）与 E02（50K offload/preview/rawRef、raw artifact 引用保护清理、request_checkpoint v2、compaction_checkpoint + context-ledger、恢复校验/summaryCursor、reserve/安全切点/minReclaim/overflow/archive/Archive file marker、L1 清理 + tool_result_cleared、skipReason/summaryWriteFailed/连续失败 breaker、plan marker/active files/attachments 保留、archive reader/`/compact archive`、promptCacheKey/cache_control、cache-safe summary request/maxStepsSummary/模型摘要 opt-in + fallback、usage 分桶/costUnknown/cache miss 诊断、/compact status、/autocompact、`/status`）；完整执行 `npm run check` / security / verify:artifacts |
 | H1 hook tests (H1a-1 + H1a-2 + H1a-3 + H1b) | **13 passed** | 2026-12-06 复跑，Windows；9 runTask + 2 headless CLI + 2 H1a-2 mtime；含 soft/hard/load-error/default-off/tool-event/IPC-readback |
 | CLI C0/C1 + I18N + N1/Y/D3 tests | **38 passed** | 2026-12-18，Windows；flags/picker/update/semver/prompt/unknown/corrupt/compact/threads/Ctrl+C/headless tiers/zh-en help/rules v2/Y2 plain/Y6 --/Y7 flag exit/max_turns=2/gate type+event/exit mapping/token/cost/incomplete/protocol_error/loop/network/alias compatibility；含 B19 `sessions show latest`、B21 空导出、B22 help |
 | N1-05 headless log tiers | **PASS** | 2026-12-05; default `metadata`; `redacted`/`full`/`off` CLI test |
@@ -30,16 +30,16 @@
 | H3 engine / orchestration boundary | **PASS（docs）** | 2026-11-27；ARCHITECTURE/SDK/CONTRIBUTING 边界规则；复用 M3/M4 断言 |
 | Termux H1 demo | **PASS** | 2026-11-27；D1 270ms / D2 1774ms / D3 3021ms；env 无密钥、stdout 干净、SIGKILL 无残留；本地 H1a-1 dist（18:49；SIGKILL 日志为 19:59 构建） |
 | Termux H1 spike + D4/D6 + 13 tests | **PASS** | 2026-11-27；spike 10 PASS（patched）；D4/D6 PASS；13/13 hook-tests（10.22s）；H1a-2 mtime；D5 lazy via spike；D3 已清；testkit 需 node_modules（软链 beta.1） |
-| Termux smoke | **672/672 PASS** | 2026-12-19 复跑，Termux/Android（Node v24.23.0；Termux 0.118.3）；含平台专项 #51 mode bits（修复 Termux umask 077 下 0755→0700）、SIGTERM/ESRCH 等；Windows 计数 651，平台条件测试数不同 |
+| Termux smoke | **672/672 PASS（历史）** | 2026-12-19 复跑，Termux/Android（Node v24.23.0；Termux 0.118.3）；含平台专项 #51 mode bits（修复 Termux umask 077 下 0755→0700）、SIGTERM/ESRCH 等；55 阶段 1/C/B05/C06/B03/D01/D02/D03/D04/E02 尚未在 Termux 复跑，Windows 本轮计数 696（平台条件测试数不同） |
 | POSIX/Linux smoke | **未实跑** | 仅 Termux 实跑；Linux/POSIX 发行版未另跑；不得把 Termux 结果直接写成 Linux 验收 |
 | Termux 历史 | **281** | 2026-11-06 历史记录；当前 Termux 以 672/672 为准 |
 | 0.1.6-beta 历史 | 212 | 仅历史记录 |
-| bundle | **2,308,833 bytes** | `dist/cli.js`（2026-12-19 工作树：0.1.9-beta.5 未发布；含 atomic-file exact chmod 修复；D3 + 48 工具契约 + 52 bug 修复 + recovery/eval/gate scripts；GitHub prerelease 资产仍是 0.1.9-beta.4，npm 未发布） |
+| bundle | **2,340,761 bytes** | `dist/cli.js`（2026-12-22 工作树：0.1.9-beta.5 未发布；含 55 阶段 1 + C01～C04/C06/C07/C08 + B05 + B03 + D01/D02/D03/D04 + E02；GitHub prerelease 资产仍是 0.1.9-beta.4，npm 未发布） |
 | 48 tool contract | **PASS（Windows 子集）** | 2026-12-11；`toolCatalogHash=24ab5ac5` 未变；未知/缺失/错型参数与缺 schema fail-closed；errno→retryable 矩阵；`elapsedMs`；write/append/replace/copy `receipt`、apply_patch `receipts`；receipt hash8 黄金向量；`/tools` 由 schema 生成；失败结果归一化 `code/retryable`；shell 保留窗口截断标记；artifact gate 含 5 个产物、9 个 CLI 运行时标记、4 个负向 self-test |
 | security | **25 passed / 0 failed / 25 checks** | Windows；2 SKIP：symlink、POSIX mode |
 | security (Termux) | **26 passed / 0 failed / 26 checks** | 2026-12-19 Termux/Android；SEC-PERM-01 实际执行通过，无 Windows 的 2 个平台 SKIP |
 | `verify:artifacts` | PASS | 5 个产物 / 9 CLI markers / 4 负向 self-test |
-| package boundaries | **PASS** | 2026-12-18；182 files / 696 imports；`--self-test` 负向 AGENT_TO_UI/EXTERNAL_IMPORT 通过；highlight.js 已补为直接依赖 |
+| package boundaries | **PASS** | 2026-12-22；190 files / 735 imports；`--self-test` 负向 AGENT_TO_UI/EXTERNAL_IMPORT 通过；highlight.js 已补为直接依赖 |
 | test manifest | **PASS** | 2026-12-18；10 个当前 suite；`--self-test` 覆盖 unknown key / skip reason / unmatched skip / stale xfail |
 | build graph | **PASS** | 2026-12-18；package-lock 一致、runtime import 全部在 dependencies、入口/构建脚本/files 一致；`--self-test` 通过 |
 | eval runtime | **PASS** | 2026-12-18；任务发现/重复执行/oracle/stdout-stderr artifact/失败样本/指标聚合；`--self-test` 通过 |

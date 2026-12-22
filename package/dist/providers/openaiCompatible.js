@@ -11,9 +11,36 @@ function pricingFor(model, staticModels, providerId) {
         return known;
     return getModelMeta(providerId, model).pricing;
 }
+function nonNegativeNumber(value) {
+    const number = Number(value);
+    return Number.isFinite(number) && number >= 0 ? number : undefined;
+}
+function usageFromOpenAI(raw) {
+    const inputTokens = nonNegativeNumber(raw?.prompt_tokens);
+    const outputTokens = nonNegativeNumber(raw?.completion_tokens);
+    const totalTokens = nonNegativeNumber(raw?.total_tokens);
+    const cachedInputTokens = nonNegativeNumber(raw?.prompt_tokens_details?.cached_tokens)
+        ?? nonNegativeNumber(raw?.prompt_cache_hit_tokens);
+    const cacheCreationInputTokens = nonNegativeNumber(raw?.prompt_tokens_details?.cache_creation_tokens)
+        ?? nonNegativeNumber(raw?.cache_creation_input_tokens);
+    const reasoningTokens = nonNegativeNumber(raw?.completion_tokens_details?.reasoning_tokens);
+    return {
+        ...(inputTokens !== undefined ? { inputTokens } : {}),
+        ...(outputTokens !== undefined ? { outputTokens } : {}),
+        ...(totalTokens !== undefined ? { totalTokens } : {}),
+        ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
+        ...(cacheCreationInputTokens !== undefined ? { cacheCreationInputTokens } : {}),
+        ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+    };
+}
 function withUsageCost(model, usage, staticModels, providerId) {
-    const cost = estimateCostUsd(usage.inputTokens ?? 0, usage.outputTokens ?? 0, pricingFor(model, staticModels, providerId));
-    return cost !== undefined ? { ...usage, costUsd: cost } : usage;
+    const pricing = pricingFor(model, staticModels, providerId);
+    const cost = estimateCostUsd(usage.inputTokens ?? 0, usage.outputTokens ?? 0, pricing);
+    if (cost !== undefined)
+        return { ...usage, costUsd: cost };
+    if (!pricing && (usage.inputTokens !== undefined || usage.outputTokens !== undefined))
+        return { ...usage, costUnknown: true };
+    return usage;
 }
 export function toRequestSpec(opts) {
     return {
@@ -52,6 +79,8 @@ function buildBody(req, compat, opts, includeReasoning = true) {
         messages.push({ role: m.role, content: m.content });
     }
     const body = { model: req.model, messages, stream: true };
+    if (opts.promptCacheKey && typeof req.promptCacheKey === "string" && req.promptCacheKey)
+        body.prompt_cache_key = req.promptCacheKey;
     if (req.tools && req.tools.length > 0) {
         body.tools = req.tools;
         body.tool_choice = "auto";
@@ -150,11 +179,7 @@ export async function* streamChatCompletion(req, opts) {
                 .filter((call) => Boolean(call.name))
             : [];
         const parsedUsage = payload?.usage
-            ? withUsageCost(req.model, {
-                inputTokens: payload.usage.prompt_tokens,
-                outputTokens: payload.usage.completion_tokens,
-                totalTokens: payload.usage.total_tokens,
-            }, opts.staticModels, opts.providerId)
+            ? withUsageCost(req.model, usageFromOpenAI(payload.usage), opts.staticModels, opts.providerId)
             : undefined;
         yield {
             delta: "",
@@ -196,11 +221,7 @@ export async function* streamChatCompletion(req, opts) {
                 mergeToolCallDelta(toolCalls, delta);
         }
         if (obj.usage) {
-            usage = withUsageCost(req.model, {
-                inputTokens: obj.usage.prompt_tokens,
-                outputTokens: obj.usage.completion_tokens,
-                totalTokens: obj.usage.total_tokens,
-            }, opts.staticModels, opts.providerId);
+            usage = withUsageCost(req.model, usageFromOpenAI(obj.usage), opts.staticModels, opts.providerId);
         }
         const text = typeof raw === "string"
             ? raw

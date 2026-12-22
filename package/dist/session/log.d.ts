@@ -1,3 +1,5 @@
+export declare const SESSION_ENTRY_WARN_BYTES = 1000000;
+export declare function sessionEntryWarnBytes(): number;
 export interface ActiveFile {
     path: string;
     sha1_8: string;
@@ -45,6 +47,7 @@ export declare function createSessionLog(meta?: Record<string, any>): {
     /** True after at least one write failed (or the log is otherwise unreliable). */
     degraded(): boolean;
     lastError(): string;
+    largeEntryWarnings(): number;
     checkpoint(): CheckpointResult;
     close(info?: SessionCloseInfo): void;
 };
@@ -57,6 +60,7 @@ export declare function openSessionLog(file: string, meta?: Record<string, any>)
     /** True after at least one write failed (or the log is otherwise unreliable). */
     degraded(): boolean;
     lastError(): string;
+    largeEntryWarnings(): number;
     checkpoint(): CheckpointResult;
     close(info?: SessionCloseInfo): void;
 };

@@ -42,6 +42,8 @@ import { buildPluginsPrompt } from "./plugins/manager.js";
 import { buildSkillsPrompt } from "./skills/manager.js";
 import { createSessionLog, latestUnclosedSession, loggingEnabled, openSessionLog, readSession, staleSummaryRefs } from "./session/log.js";
 import { saveRawOutput } from "./session/raw-output.js";
+import { appendRequestCheckpoint } from "./session/request-checkpoint.js";
+import { deriveContextLedger } from "./session/context-ledger.js";
 import { redactDeep, redactSensitive } from "./agent/policy/sensitive.js";
 import { resumeSession } from "./session/projection.js";
 import { applyPlan, applyRevert } from "./session/actions.js";
@@ -199,6 +201,7 @@ export const App = ({ initialPrompt, resume, ui = "tty", longRun = false }) => {
     const [totalIn, setTotalIn] = useState(0);
     const [totalOut, setTotalOut] = useState(0);
     const [totalCost, setTotalCost] = useState(0);
+    const [costUnknown, setCostUnknown] = useState(false);
     const [agentActivity, setAgentActivity] = useState(null);
     const idRef = useRef(startup.transcript.length);
     const abortRef = useRef(null);
@@ -789,6 +792,7 @@ export const App = ({ initialPrompt, resume, ui = "tty", longRun = false }) => {
         setReasoningEffort: (effort) => setConfig((c) => ({ ...c, reasoningEffort: effort })),
         setTheme: (id) => setConfig((c) => ({ ...c, theme: id })),
         setAgentMode: (enabled) => setConfig((c) => ({ ...c, agentMode: enabled })),
+        setCompactionEnabled: (enabled) => setConfig((c) => ({ ...c, compactionEnabled: enabled })),
         setSystemPrompt: (p) => setConfig((c) => ({ ...c, systemPrompt: p })),
         setSkillsRegistry: (url) => setConfig((c) => ({ ...c, skillsRegistry: url })),
         setShellPoolSize: (size) => {
@@ -877,6 +881,8 @@ export const App = ({ initialPrompt, resume, ui = "tty", longRun = false }) => {
                     history,
                     systemPrompt: config.systemPrompt,
                     totalCostUsd: totalCost,
+                    costUnknown,
+                    compactionEnabled: config.compactionEnabled !== false,
                     totalInputTokens: totalIn,
                     totalOutputTokens: totalOut,
                     enabledSkills: config.enabledSkills,
@@ -1092,8 +1098,8 @@ export const App = ({ initialPrompt, resume, ui = "tty", longRun = false }) => {
                     return decision;
                 },
                 sessionFile: sessionRef.current?.file,
-                saveRawOutput: (content, dropped) => sessionRef.current?.file
-                    ? saveRawOutput(sessionRef.current.file, sessionRef.current.nextSeq(), content, dropped)
+                saveRawOutput: (content, dropped, offloadOptions) => sessionRef.current?.file
+                    ? saveRawOutput(sessionRef.current.file, sessionRef.current.nextSeq(), content, dropped, offloadOptions)
                     : undefined,
                 onRetry: (attempt) => {
                     sessionRef.current?.append({
@@ -1113,21 +1119,39 @@ export const App = ({ initialPrompt, resume, ui = "tty", longRun = false }) => {
                         sample: redactSensitive(hit.unit).text,
                     });
                 },
+                beforeCompaction: (checkpoint) => {
+                    const file = sessionRef.current?.file;
+                    let ledger;
+                    if (file) {
+                        try {
+                            ledger = deriveContextLedger(readSession(file));
+                        }
+                        catch {
+                            ledger = undefined;
+                        }
+                    }
+                    sessionRef.current?.append({
+                        type: "compaction_checkpoint",
+                        version: 1,
+                        ...checkpoint,
+                        ...(ledger ? { ledger } : {}),
+                        lastUserRequest: checkpoint.lastUserRequest ? redactSensitive(checkpoint.lastUserRequest).text : undefined,
+                    });
+                },
+                onToolResultsPruned: (entries) => {
+                    sessionRef.current?.append({
+                        type: "tool_result_cleared",
+                        version: 1,
+                        entries,
+                    });
+                },
                 beforeRequest: (request) => {
                     const session = sessionRef.current;
                     if (!session || !loggingEnabled())
                         return { ok: true };
-                    const seq = session.append({
-                        type: "request_checkpoint",
-                        turn: request.turn,
-                        providerId: request.providerId,
-                        model: request.model,
-                        system: request.system ? redactSensitive(request.system).text : undefined,
-                        messages: redactDeep(request.messages),
-                        toolNames: request.toolNames,
-                    });
-                    if (!seq)
-                        return { ok: false, error: session.lastError() ?? "session log write failed" };
+                    const written = appendRequestCheckpoint(session, request);
+                    if (!written.seq)
+                        return { ok: false, error: session.lastError() ?? written.error ?? "session log write failed" };
                     const checkpoint = session.checkpoint?.();
                     return checkpoint && !checkpoint.ok
                         ? { ok: false, error: checkpoint.error ?? "checkpoint failed" }
@@ -1151,6 +1175,7 @@ export const App = ({ initialPrompt, resume, ui = "tty", longRun = false }) => {
                     case "compaction":
                         appendCompactionFact({
                             summaryRef: ev.summaryFile,
+                            ...(ev.archiveFile ? { archiveRef: ev.archiveFile } : {}),
                             source: ev.source,
                             beforeTokens: ev.beforeTokens,
                             afterTokens: ev.afterTokens,
@@ -1159,6 +1184,8 @@ export const App = ({ initialPrompt, resume, ui = "tty", longRun = false }) => {
                             ...(ev.droppedToSeq !== undefined ? { droppedToSeq: ev.droppedToSeq } : {}),
                             ...(ev.droppedCount !== undefined ? { droppedCount: ev.droppedCount } : {}),
                             ...(ev.droppedSeqUnmapped ? { droppedSeqUnmapped: true } : {}),
+                            ...(ev.firstKeptSeq !== undefined ? { firstKeptSeq: ev.firstKeptSeq } : {}),
+                            ...(ev.recovery ? { recovery: ev.recovery } : {}),
                             keepMessages: ev.keptMessages,
                             reason: ev.reason === "heap" ? "heap" : ev.reason === "anchor" ? "anchor" : "threshold",
                         });
@@ -1253,6 +1280,8 @@ export const App = ({ initialPrompt, resume, ui = "tty", longRun = false }) => {
                             setTotalOut((n) => n + (ev.usage.outputTokens ?? 0));
                         if (ev.usage.costUsd)
                             setTotalCost((n) => n + (ev.usage.costUsd ?? 0));
+                        if (ev.usage.costUnknown)
+                            setCostUnknown(true);
                         break;
                     case "loop_detected":
                         pushSystem(`Loop detected: \`${ev.fingerprint.split(":")[0]}\` repeated ${ev.occurrences} times. Asking the model to change approach.`);
@@ -1425,5 +1454,5 @@ export const App = ({ initialPrompt, resume, ui = "tty", longRun = false }) => {
         };
         return _jsx(TrustGate, { theme: theme, cwd: process.cwd(), onDecision: decide });
     }
-    return (_jsxs(Box, { flexDirection: "column", paddingX: 1, children: [showBanner ? _jsx(Banner, { theme: theme, stable: stableUi }) : null, _jsx(Static, { items: transcript, children: (entry) => (_jsx(Box, { marginTop: 1, children: entry.role === "diff" ? _jsx(DiffPreview, { diffs: entry.diffs, theme }) : _jsx(MessageBubble, { theme: theme, role: entry.role, content: entry.content, markdown: entry.markdown }) }, entry.id)) }), streamingId !== null && liveStreamingUi ? (_jsx(Box, { marginTop: 1, flexDirection: "column", children: _jsx(MessageBubble, { theme: theme, role: "assistant", content: streamingTail(streamingText, 6), markdown: false, streaming: true }) })) : null, _jsxs(Box, { marginTop: 1, flexDirection: "column", children: [busy ? (_jsx(Box, { marginBottom: 1, children: _jsx(Spinner, { theme: theme, label: agentActivity ?? (streamPhase === "streaming" ? t("activity.streaming") : streamPhase === "tool" ? t("activity.waitingTool") : t("activity.thinking")), stable: stableUi }) })) : null, picker ? _jsx(Picker, { theme: theme, title: picker.title, items: picker.items, index: pickerIndex, current: picker.current }) : _jsx(Prompt, { theme: theme, value: input, onChange: setInput, onSubmit: pendingLogin ? handleWizardSubmit : handleSubmit, disabled: false, placeholder: promptPlaceholder, mask: promptMask }), _jsx(StatusBar, { theme: theme, providerId: config.providerId, model: config.model, longRun, inputTokens: totalIn, outputTokens: totalOut, costUsd: totalCost, enabledSkillCount: config.enabledSkills.length + config.enabledPlugins.length, reasoningEffort: config.reasoningEffort }), _jsx(Text, { color: theme.muted, children: t("app.footer", { commands: COMMANDS.length, skills: config.enabledSkills.length }) })] })] }));
+    return (_jsxs(Box, { flexDirection: "column", paddingX: 1, children: [showBanner ? _jsx(Banner, { theme: theme, stable: stableUi }) : null, _jsx(Static, { items: transcript, children: (entry) => (_jsx(Box, { marginTop: 1, children: entry.role === "diff" ? _jsx(DiffPreview, { diffs: entry.diffs, theme }) : _jsx(MessageBubble, { theme: theme, role: entry.role, content: entry.content, markdown: entry.markdown }) }, entry.id)) }), streamingId !== null && liveStreamingUi ? (_jsx(Box, { marginTop: 1, flexDirection: "column", children: _jsx(MessageBubble, { theme: theme, role: "assistant", content: streamingTail(streamingText, 6), markdown: false, streaming: true }) })) : null, _jsxs(Box, { marginTop: 1, flexDirection: "column", children: [busy ? (_jsx(Box, { marginBottom: 1, children: _jsx(Spinner, { theme: theme, label: agentActivity ?? (streamPhase === "streaming" ? t("activity.streaming") : streamPhase === "tool" ? t("activity.waitingTool") : t("activity.thinking")), stable: stableUi }) })) : null, picker ? _jsx(Picker, { theme: theme, title: picker.title, items: picker.items, index: pickerIndex, current: picker.current }) : _jsx(Prompt, { theme: theme, value: input, onChange: setInput, onSubmit: pendingLogin ? handleWizardSubmit : handleSubmit, disabled: false, placeholder: promptPlaceholder, mask: promptMask }), _jsx(StatusBar, { theme: theme, providerId: config.providerId, model: config.model, longRun, inputTokens: totalIn, outputTokens: totalOut, costUsd: totalCost, costUnknown, enabledSkillCount: config.enabledSkills.length + config.enabledPlugins.length, reasoningEffort: config.reasoningEffort }), _jsx(Text, { color: theme.muted, children: t("app.footer", { commands: COMMANDS.length, skills: config.enabledSkills.length }) })] })] }));
 };

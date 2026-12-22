@@ -55,7 +55,11 @@ export const anthropicProvider = {
         const body = {
             model: req.model,
             messages,
-            ...(req.system ? { system: req.system } : {}),
+            ...(req.system ? {
+                system: req.promptCacheKey
+                    ? [{ type: "text", text: req.system, cache_control: { type: "ephemeral" } }]
+                    : req.system,
+            } : {}),
             stream: true,
             max_tokens: req.maxOutputTokens ?? 4096,
             ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
@@ -81,6 +85,8 @@ export const anthropicProvider = {
         });
         let usageInput = 0;
         let usageOutput = 0;
+        let usageCacheRead = 0;
+        let usageCacheCreation = 0;
         let partialText = "";
         let sawStop = false;
         for await (const ev of streamSSE(res, { idleTimeoutMs: req.idleTimeoutMs })) {
@@ -103,11 +109,19 @@ export const anthropicProvider = {
                 const u = data.message?.usage;
                 if (u?.input_tokens)
                     usageInput = u.input_tokens;
+                if (typeof u?.cache_read_input_tokens === "number")
+                    usageCacheRead = u.cache_read_input_tokens;
+                if (typeof u?.cache_creation_input_tokens === "number")
+                    usageCacheCreation = u.cache_creation_input_tokens;
             }
             else if (t === "message_delta") {
                 const u = data.usage;
                 if (u?.output_tokens)
                     usageOutput = u.output_tokens;
+                if (typeof u?.cache_read_input_tokens === "number")
+                    usageCacheRead = u.cache_read_input_tokens;
+                if (typeof u?.cache_creation_input_tokens === "number")
+                    usageCacheCreation = u.cache_creation_input_tokens;
             }
             else if (t === "message_stop") {
                 sawStop = true;
@@ -117,7 +131,17 @@ export const anthropicProvider = {
         if (!sawStop)
             throw new IncompleteStreamError("Anthropic stream ended without message_stop", partialText);
         const cost = priceFor(req.model, usageInput, usageOutput);
-        yield { delta: "", done: true, usage: { inputTokens: usageInput, outputTokens: usageOutput, costUsd: cost } };
+        yield {
+            delta: "",
+            done: true,
+            usage: {
+                inputTokens: usageInput,
+                outputTokens: usageOutput,
+                ...(usageCacheRead > 0 ? { cachedInputTokens: usageCacheRead } : {}),
+                ...(usageCacheCreation > 0 ? { cacheCreationInputTokens: usageCacheCreation } : {}),
+                ...(cost !== undefined ? { costUsd: cost } : { costUnknown: true }),
+            },
+        };
     },
 };
 function priceFor(modelId, input, output) {

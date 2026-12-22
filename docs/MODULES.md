@@ -38,7 +38,7 @@
 
 | 文件 | 职责 | 依赖 |
 |---|---|---|
-| src/agent/runner.ts | 纯 async generator：压缩、预算、协议选择、工具执行、loop detection、checkpoint、abort；请求前 `pairToolMessages`，写入 tool 消息前按 `toolMessageLimit` 兜底，提前 break 时为未执行调用补 tool 占位；native 参数修复失败不执行工具，连续协议错误在合法轮清零，`protocol_error` 带 `detail` | stream, registry, guards, compaction, model-meta, net, tools, session/projection, lib/values |
+| src/agent/runner.ts | 纯 async generator：压缩、预算、协议选择、工具执行、loop detection、checkpoint、abort；请求前 `pairToolMessages`，写入 tool 消息前按 `toolMessageLimit` 兜底，提前 break 时为未执行调用补 tool 占位；native 参数修复失败不执行工具，连续协议错误在合法轮清零，`protocol_error` 带 `detail`；`beforeCompaction` 在替换 history 前提供轻量 `compaction_checkpoint` 信息；工具结果经 `context-budget` + `raw-output` 处理 50K token preview/rawRef | stream, registry, guards, compaction, context-budget, model-meta, net, tools, session/projection, lib/values |
 | src/agent/registry.ts | 工具注册表；startup 契约断言；`validateToolArgs` → prepare → egress → approve → execute → `normalizeToolResult` → post-write check（仅 write/append/replace/apply_patch/copy）；shell Hard Block 后、soft-gate 前检查 trust；toolCatalogHash | config/trust, guards, tools/index, tool-contract, tools/error-codes, policy/egress, check-loop |
 | src/agent/policy/egress.ts | 纯 egress 策略：敏感路径/内容标记/预算；audit/block/off；denyPaths/denyGlobs；registry 出口判定；路径目标经 `realpathOf` 解析 | guards, tools/types, lib/realpath |
 | src/agent/policy/defaults.ts | egress 默认值/类型；供 config/store 使用，避免加载 guards | 无 |
@@ -73,16 +73,19 @@
 | src/headless.ts | `--ui json` / 非 TTY plain 的无线程 TUI 运行器；默认写 `metadata` 级 session log（`FASTCODE_HEADLESS_SESSION_LOG=redacted|full|off` 可选；`1` 映射 redacted），frame 与 log 共享 session_id；NDJSON 由 `agent/event-stream.ts` 统一信封（v/seq/ts/session_id/turn）、reasoning/tool_call/tool_result/egress_denied/gate/notice（plain 写 stderr）；error 事件写 stderr/JSON 并使失败退出码非 0；接 `onProtocolFallback`/`onNativeOk` 持久化能力 | runner, providers, approval-json, protocol-mode, config/store, event-stream |
 | src/agent/event-stream.ts | `EventStream` 统一 NDJSON 信封与 `serializeAgentEvent`；reasoning 帧；session_id/turn；seq 单调；容量/编码错误帧；v1 conformance；cloneEventPayload/eventTags/filterEventsByTag；TUI 直接消费 AgentEvent，JSON 消费本序列化器 | runner（type）、approval-json |
 | src/agent/limits.ts | 边产边截断的工具输出缓冲；`toolMessageLimit`/`boundToolMessage` 作为单条 tool 消息硬上限 | 无 |
+| src/agent/context-budget.ts | 工具结果 50K token 预算（env 可配）、head/tail preview 与按行裁剪；runner native/legacy 两路径复用；不负责 raw 落盘/hint | lib/model-meta |
+| src/agent/tool-result-pruner.ts | L1 无模型旧工具结果清理：只清最新 user 前、超过阈值的 native `role:"tool"`；保留最近 N 与 write/edit diff 工具；placeholder 带工具/目标/字符/rawRef；返回 `PrunedToolResultEntry[]` 供 `tool_result_cleared` 持久化 | lib/model-meta, policy/sensitive |
 | src/agent/stream.ts | runStream：idle 超时、retryStream（默认单次/显式有界重试）、incomplete；onRetry/retryEvents；可选 ReplayGuard/keepalive；语义折叠委托 StreamAssembler；`capabilities.retryable:false` 时不重放 | lib/net, types, stream-events, replay-guard |
 | src/agent/stream-events.ts | `StreamEvent` 闭集（text/thinking/tool-call/usage/turn-end）；唯一 `StreamAssembler`；`chunkToStreamEvents` 适配旧 ChatChunk；`assertNever` 穷尽检查；usage 重复告警去重 | types, lib/values |
-| src/agent/compaction.ts | token 阈值 / heap 强制压缩；短历史动态减少保留尾部以压缩中间消息；摘要落盘与旧文件清理；Notes/Outcomes 优先与 limit marker；server-aware 互斥；摘要采样 64KB、collectFiles 有界、无进展熔断瘦身超限 tool/user 消息 | model-meta, config/paths |
+| src/agent/compaction.ts | token 阈值（ratio×window 与 window-reserve 取小）/ heap 强制压缩；`selectCompactionSlice` 供模型摘要路径复用切点；支持 `summaryOverride`（模型摘要经 maxSummaryTokens 截断）与本地默认摘要；短历史动态减少保留尾部以压缩中间消息；`safeTailStart` 避开 tool call/result 配对与 legacy 工具结果并保护最新用户请求；`firstKeptSeq` 游标；`minReclaimTokens` no-op 保护；`skipReason`（disabled/below_threshold/no_safe_range/min_reclaim_not_met）与 `summaryWriteFailed`/`archiveWriteFailed` 诊断；`maxConsecutiveCompactionFailures`（默认 3，`FASTCODE_COMPACTION_FAILURE_LIMIT`）供 runner breaker；`isContextOverflowError` 分类；摘要落盘（`summary-*.md`）与被丢弃完整中间历史的脱敏归档（`summary-*.archive.md`，`archiveRef`，摘要 marker 带 Archive file）；旧文件清理；Notes/Outcomes 优先与 limit marker；server-aware 互斥；摘要采样 64KB、collectFiles 有界、无进展熔断瘦身超限 tool/user 消息 | model-meta, config/paths |
 | src/agent/process-tree.ts | 兼容 re-export；实现已移至 `lib/process-tree.ts` | lib/process-tree |
 | src/agent/shell-session.ts | 两条路径：resident `sh -s` 池（默认 2，`/threads` ≤128，子 shell 隔离、池满排队）与 one-shot（`FASTCODE_MAX_SPAWN_PER_TURN` 预算、满额立即失败）；每个 job 保留最近 256KB 输出；后台输出隔离、`shutdownShellsAsync`、增量轮询、/jobs /kill 数据源 | process-tree |
 | src/agent/ignore.ts | .fastcodeignore、默认忽略、二进制识别；文件 ≤256KB、规则 ≤2000、单条 glob ≤256 字符且 `**` ≤4 | 无 |
 | src/agent/guard-config.ts | loop/shell 默认配置与 `FASTCODE_LOOP_*`/`FASTCODE_SHELL_TIMEOUT_MS` 环境解析 | 无 |
 | src/agent/repetition-guard.ts | 有界尾窗重复单元检测；`FASTCODE_REPETITION_GUARD=warn|stop|off`、`MIN_REPEATS`/`MIN_CHARS`；输出 RepetitionHit 诊断 | 无 |
 | src/agent/replay-guard.ts | 长间隔重放暂存：gapMs/confirmChars/minEmitted/keepaliveMs；确认前不重复释放前缀、keepalive、flush/reset | 无 |
-| src/agent/cache-policy.ts | prompt cache 断点确定性策略：tools→system 首/末→tail，4 预算，manual hints 优先保留 | 无 |
+| src/agent/summary-request.ts | cache-safe summary request builder：原样保留 history/system/tools 前缀，只在尾部追加一条 summary instruction；携带稳定 promptCacheKey；不重排/不裁剪共享前缀 | types |
+| src/agent/cache-policy.ts | prompt cache 断点确定性策略：tools→system 首/末→tail，4 预算，manual hints 优先保留；`promptCacheKeyFor` 按 provider/model/system/toolNames 生成稳定前缀 key，`promptCachingEnabled` 读 `FASTCODE_PROMPT_CACHE` | node:crypto |
 | src/agent/prompt-assembly.ts | system prompt 固定 section 顺序/extra 排序；非法/重复/未解析变量/NUL/超限在发送前失败 | 无 |
 | src/agent/wire-messages.ts | provider wire 边界校验/剥离内部字段；role/content/toolCall/toolResult/attachment（mediaType/path/uri）；支持 provider 拒绝附件 | 无 |
 | src/agent/token-pressure.ts | canonical request envelope 哈希；从 durable facts 重放 token pressure，仅同 envelope 复用 provider usage | lib/model-meta, session/projection |
@@ -99,19 +102,22 @@
 
 | 文件 | 职责 | 依赖 |
 |---|---|---|
-| src/session/log.ts | append-only 事实流；seq；checkpoint；close(reason/compaction) + session_end/projection + best-effort fsync；`approval` 决策事实（含 source）；幂等 close；写失败 stderr + degraded，degraded/日志关闭时跳过 projection/prune；`listSessions` 汇总时间、消息数、cwd、provider/model，并纳入 projection-only 会话；fsync 分层；未闭合扫描；JSONL 0600；剪枝时清理 summary 引用 | config/paths, agent/compaction |
-| src/session/projection.ts | 事实→消息；fold 工具载荷、cleared/revert 重置、未配对 tool_call 补全，并为中断结果写结构化 `code=INTERRUPTED` / `doNotRetry=true`；投影 200KB 硬上限（含 `toolCalls[].arguments` 截断）；dropped marker；fingerprint；resume；summaryRef 限 sessions 内且 ≤256KB | session/log, agent/registry, agent/protocol, config/paths |
+| src/session/log.ts | append-only 事实流；seq；checkpoint；close(reason/compaction) + session_end/projection + best-effort fsync；`approval` 决策事实（含 source）；幂等 close；写失败 stderr + degraded，degraded/日志关闭时跳过 projection/prune；`listSessions` 汇总时间、消息数、cwd、provider/model，并纳入 projection-only 会话；fsync 分层；未闭合扫描；JSONL 0600；剪枝时清理 summary 引用；启动时 best-effort 清理过期 raw artifact；单条 entry 超软告警阈值时 stderr 告警但不截断（`largeEntryWarnings()`） | config/paths, agent/compaction, session/raw-output |
+| src/session/projection.ts | 事实→消息；fold 工具载荷、cleared/revert 重置、`tool_result_cleared` 占位应用、未配对 tool_call 补全，并为中断结果写结构化 `code=INTERRUPTED` / `doNotRetry=true`；投影 200KB 硬上限（含 `toolCalls[].arguments` 截断）；dropped marker；fingerprint；resume；summaryRef 限 sessions 内且 ≤256KB；`RecoveryDecision.summaryCursor` 暴露最新 compacted 的 keepMessages/firstKeptSeq/dropped 区间/archive/recovery | session/log, agent/registry, agent/protocol, config/paths, session/recovery-validation |
 | src/session/actions.ts | `applyRevert` / `applyPlan`：追加 fact 后统一重建 projection，供 TUI 只发意图；避免 app 内重复 `resumeSession` | session/log, session/projection, session/plan |
 | src/session/instructions.ts | 发现 AGENTS.md/FASTCODE.md（global/项目根/cwd 链），同名近层覆盖远层，32KB/文件（UTF-8 字节）、96KB 总量，生成 system 注入文本与 hash | config/paths |
 | src/session/plan.ts | `plan` fact 归一化、最新计划、`[plan]` 格式化；投影保护 | 无 |
 | src/session/worktree.ts | git worktree create/list/diff/apply/remove；记录 `fastcode.base`/`fastcode.lastApplied`，diff/apply 含 committed+staged+binary，`--commit` 支持增量重复 apply，未跟踪只提示 | config/paths |
 | src/session/recovery-diff.ts | 工件漂移矩阵（same/changed/missing/large）+ schema/model/cwd/plan divergence；plan cursor 绑定校验；`classifyRecoveryAction(skip/revalidate/reexecute)` | session/plan |
-| src/session/recovery-validation.ts | 恢复前校验 session_start/checkpoint schemaVersion/256KB 配额/activeFiles 200/路径 containment/completion 状态 | 无（仅 node:path） |
+| src/session/recovery-validation.ts | 恢复前校验 session_start/checkpoint schemaVersion/256KB 配额/activeFiles 200/路径 containment/completion 状态；校验 v2 compact request_checkpoint 的 history/system hash 格式、messageCount、toolNames、fact seq 区间存在性及 delta checkpoint 引用（legacy-full 兼容跳过） | node:path, session/request-checkpoint |
 | src/session/project-checkpoint.ts | `sessions/checkpoints/<cwdDigest>.json` 读写清；version/cwd/sessionFile containment 校验；checkpoint()/close 自动持久化 | config/paths |
 | src/session/context-refs.ts | 显式上下文引用：数量/长度限制、路径穿越/危险 URI 拒绝、确定性 hash、Object.freeze、不读取文件内容 | 无 |
 | src/session/ownership.ts | session 执行所有权：active/join/wake/interrupt/waitForWake/release/awaitIdle；只允许当前 owner 中断/唤醒 | 无 |
 | src/session/step-ledger.ts | 逻辑步骤幂等：同 stepId+idempotencyKey 完成后回放结果不重复副作用；异常清理 running | 无 |
-| src/session/raw-output.ts | 大输出 spill：rawRef+sidecar sha1_8、redaction、路径 containment、失败结构化 hint、artifact verify | agent/policy/sensitive |
+| src/session/raw-output.ts | 大输出 spill：rawRef+sidecar sha1_8、redaction、路径 containment、失败结构化 hint、artifact verify；`force` 用于 50K token offload 时即使低于 30K 字符也落盘；`cleanupExpiredRawOutputs` 按 mtime 清理过期普通文件（默认 30 天、0 关闭、不跟随 symlink；被所属 session JSONL 引用的 artifact 保护不删） | agent/policy/sensitive |
+| src/session/request-checkpoint.ts | request_checkpoint v2 双模式（compact 默认/full 可选）：system/history hash、messageCount、fact seq 区间/增量引用；旧 v1/无 mode 识别为 legacy-full；append 失败不更新引用状态 | agent/policy/sensitive |
+| src/session/context-ledger.ts | 从 facts 增量折叠 working ledger：goals/decisions/done/pending/verified/unverified/current/coveredSeq；忽略已覆盖 seq 防重复；脱敏/裁剪；辅助 compaction_checkpoint，不替代 facts | agent/policy/sensitive, session/plan |
+| src/session/usage-report.ts | 从 usage/compact request_checkpoint facts 聚合 requests/input/output/cached/cacheWrite/reasoning/cost/unknown 请求与 hit rate；`cacheMissReason` 比较最近两个 checkpoint 的 system/toolNames/messageCount/historyHash 给出诊断（不改变请求） | 无 |
 
 ## 领域层：服务商
 
@@ -119,8 +125,8 @@
 |---|---|---|
 | src/providers/index.ts | PROVIDERS 注册与 probe；`probeProviderDetailed` 返回 `{ok, reason, status}`；解析 baseUrl 占位符，使用 `provider.modelsPath`，`null` 不误报 offline | 各 provider, spec |
 | src/providers/spec.ts | URL 模板、pathParams/query、auth 头纯函数；占位符缺失抛错 | 无 |
-| src/providers/openaiCompatible.ts | chat/completions 流；URL/头经 spec 参数化；方言重试；tool_calls 归并；idempotency-key；usage 结合 staticModels + providerId-aware model-meta pricing 计算 costUsd；缺 `[DONE]`/`finish_reason` 抛 `IncompleteStreamError`；错误正文脱敏 | lib/http, lib/native-tools, lib/model-meta, spec, child-env |
-| src/providers/anthropic.ts | Claude Messages API（伪协议工具）；缺 `message_stop` 抛 `IncompleteStreamError` | lib/http, lib/net |
+| src/providers/openaiCompatible.ts | chat/completions 流；URL/头经 spec 参数化；方言重试；tool_calls 归并；idempotency-key；能力开启时发送稳定 `prompt_cache_key`；usage 分桶 `cachedInputTokens`/`reasoningTokens` 等并结合 staticModels + providerId-aware model-meta pricing 计算 costUsd（无 pricing 标 `costUnknown`）；缺 `[DONE]`/`finish_reason` 抛 `IncompleteStreamError`；错误正文脱敏 | lib/http, lib/native-tools, lib/model-meta, spec, child-env |
+| src/providers/anthropic.ts | Claude Messages API（伪协议工具）；带 `promptCacheKey` 时 system 转 `cache_control:{type:"ephemeral"}` 块；usage 区分 input/cache_read/cache_creation/output，未知 pricing 标 `costUnknown`；缺 `message_stop` 抛 `IncompleteStreamError` | lib/http, lib/net |
 | src/providers/{openai,google,deepseek,openrouter,groq,mistral,xai,moonshot,zhipu,qwen,ollama,custom}.ts | 13 内置 provider 配置；`custom` 支持 `FASTCODE_AUTH_HEADER`/`FASTCODE_AUTH_PREFIX`/`FASTCODE_EXTRA_HEADERS` | openaiCompatible |
 | src/providers/catalog.ts | 42 个 OpenAI 兼容 catalog provider（聚合网关/国内外厂商/云平台占位符） | openaiCompatible, spec |
 | src/providers/stdioBackend.ts | CLI 后端基础层：spawn + 规范 NDJSON、环境 allowlist、abort 进程树终止、只提议工具不执行；`index.ts` 在设置 `FASTCODE_STDIO_COMMAND` 时注册为 `stdio` provider，默认不注册 | lib/child-env, lib/process-tree, lib/values, types |

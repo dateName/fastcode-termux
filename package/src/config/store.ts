@@ -24,6 +24,8 @@ export const DEFAULT_CONFIG = {
     /** Persisted diff approval/output preview; defaults on. */
     diffPreview: true,
     agentMode: true,
+    /** Automatic local context compaction (also controlled by FASTCODE_COMPACTION). */
+    compactionEnabled: true,
     systemPrompt: "You are FastCode, a fast, friendly coding assistant in a terminal UI. " +
         "Prefer concise responses. Use markdown when helpful (especially fenced " +
         "code blocks). When the user asks for code changes, output complete files " +

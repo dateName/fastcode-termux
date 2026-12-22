@@ -17,6 +17,8 @@ export interface StreamOptions {
     authPrefix?: string;
     staticModels?: ModelInfo[];
     extraHeaders?: Record<string, string>;
+    /** Opt-in capability: send the stable prompt_cache_key field. */
+    promptCacheKey?: boolean;
     /** Legacy auth prefix, e.g. "Bearer". Prefer authPrefix for new callers. */
     authHeader?: string;
     reasoning?: "openai" | "openrouter" | "none" | string;
@@ -35,7 +37,11 @@ export declare function streamChatCompletion(req: any, opts: StreamOptions): Asy
         inputTokens?: number;
         outputTokens?: number;
         totalTokens?: number;
+        cachedInputTokens?: number;
+        cacheCreationInputTokens?: number;
+        reasoningTokens?: number;
         costUsd?: number;
+        costUnknown?: boolean;
     };
     delta: string;
     done: boolean;

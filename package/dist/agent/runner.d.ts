@@ -4,6 +4,7 @@ import type { CollectionMeta } from "../session/raw-output.js";
 import type { SideEffects, ToolCheckResult, ToolReceipt } from "./tools/types.js";
 import { type StructuredDiff } from "../lib/values.js";
 import { type CompactionConfig } from "./compaction.js";
+import { type PrunedToolResultEntry } from "./tool-result-pruner.js";
 import { type ToolProtocol } from "./protocol-mode.js";
 import type { ApprovalResolver } from "./approval.js";
 import { type RetryAttempt } from "./stream.js";
@@ -47,10 +48,14 @@ export interface RunOptions {
         ok: boolean;
         error?: string;
     };
+    beforeCompaction?: (checkpoint: CompactionCheckpoint) => void;
+    onToolResultsPruned?: (entries: PrunedToolResultEntry[]) => void;
     requestApproval?: ApprovalResolver;
     forceAnchor?: boolean;
     sessionFile?: string;
-    saveRawOutput?: (content: string, droppedChars: number) => CollectionMeta | undefined;
+    saveRawOutput?: (content: string, droppedChars: number, options?: {
+        force?: boolean;
+    }) => CollectionMeta | undefined;
 }
 export interface RequestCheckpoint {
     turn: number;
@@ -59,6 +64,15 @@ export interface RequestCheckpoint {
     system?: string;
     messages: ChatMessage[];
     toolNames: string[];
+}
+export interface CompactionCheckpoint {
+    turn: number;
+    cwd: string;
+    providerId: string;
+    model: string;
+    activeFiles: ActiveFile[];
+    messageCount: number;
+    lastUserRequest?: string;
 }
 export type AgentStopReason = "complete" | "max_turns" | "token_budget" | "cost_budget" | "loop_detected" | "aborted" | "incomplete" | "stream_error" | "protocol_error";
 export type AgentErrorKind = "token_budget" | "cost_budget" | "loop_detected" | "aborted" | "stream_error" | "protocol_error" | "incomplete";
@@ -74,9 +88,12 @@ export type AgentEvent = {
     droppedCount?: number;
     droppedSeqUnmapped?: boolean;
     keptMessages: number;
+    firstKeptSeq?: number;
     reason: "threshold" | "heap" | "anchor";
     source: "local" | "server";
     summaryFile?: string;
+    archiveFile?: string;
+    recovery?: "overflow";
 } | {
     type: "assistant_raw";
     text: string;

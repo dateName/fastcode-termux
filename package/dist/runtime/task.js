@@ -5,9 +5,12 @@ import { toolSchemas } from "../agent/tool-schemas.js";
 import { compactionConfigFromEnv } from "../agent/compaction.js";
 import { loadConfig, resolveApiKey } from "../config/store.js";
 import { getProviderOrThrow } from "../providers/index.js";
-import { createSessionLog, loggingEnabled } from "../session/log.js";
+import { createSessionLog, loggingEnabled, readSession } from "../session/log.js";
+import { appendRequestCheckpoint } from "../session/request-checkpoint.js";
+import { deriveContextLedger } from "../session/context-ledger.js";
+import { saveRawOutput } from "../session/raw-output.js";
 import { discoverInstructions, formatInstructionPrompt } from "../session/instructions.js";
-import { redactDeep, redactSensitive } from "../agent/policy/sensitive.js";
+import { redactSensitive } from "../agent/policy/sensitive.js";
 import { shutdownShells } from "../agent/shell-session.js";
 import { dispatchHook, hookEventFor, startHookHost, stopHookHost } from "../hooks/dispatch.js";
 import { runErrorForErrorKind, runErrorForStopReason, taskStatusForStopReason, } from "./error-map.js";
@@ -93,11 +96,14 @@ function recordFact(session, event) {
                 type: "compacted",
                 source: event.source,
                 summaryRef: event.summaryFile,
+                ...(event.archiveFile ? { archiveRef: event.archiveFile } : {}),
                 reason: event.reason,
                 beforeTokens: event.beforeTokens,
                 afterTokens: event.afterTokens,
                 droppedMessages: event.droppedMessages,
                 keepMessages: event.keptMessages,
+                ...(event.firstKeptSeq !== undefined ? { firstKeptSeq: event.firstKeptSeq } : {}),
+                ...(event.recovery ? { recovery: event.recovery } : {}),
             });
             return;
         default:
@@ -202,6 +208,10 @@ export function runTask(config, options = {}) {
                 idleTimeoutMs: store.requestIdleTimeoutMs,
                 compaction: compactionConfigFromEnv(),
                 reasoningEffort: store.reasoningEffort,
+                sessionFile: session.file,
+                saveRawOutput: (content, dropped, offloadOptions) => loggingEnabled()
+                    ? saveRawOutput(session.file, session.nextSeq(), content, dropped, offloadOptions)
+                    : undefined,
                 protocol,
                 tools: protocol === "native" ? toolSchemas() : undefined,
                 onRetry: (attempt) => {
@@ -222,20 +232,35 @@ export function runTask(config, options = {}) {
                         sample: redactSensitive(hit.unit).text,
                     });
                 },
+                beforeCompaction: (checkpoint) => {
+                    let ledger;
+                    try {
+                        ledger = deriveContextLedger(readSession(session.file));
+                    }
+                    catch {
+                        ledger = undefined;
+                    }
+                    session.append({
+                        type: "compaction_checkpoint",
+                        version: 1,
+                        ...checkpoint,
+                        ...(ledger ? { ledger } : {}),
+                        lastUserRequest: checkpoint.lastUserRequest ? redactSensitive(checkpoint.lastUserRequest).text : undefined,
+                    });
+                },
+                onToolResultsPruned: (entries) => {
+                    session.append({
+                        type: "tool_result_cleared",
+                        version: 1,
+                        entries,
+                    });
+                },
                 beforeRequest: (request) => {
                     if (!loggingEnabled())
                         return { ok: true };
-                    const seq = session.append({
-                        type: "request_checkpoint",
-                        turn: request.turn,
-                        providerId: request.providerId,
-                        model: request.model,
-                        system: request.system ? redactSensitive(request.system).text : undefined,
-                        messages: redactDeep(request.messages),
-                        toolNames: request.toolNames,
-                    });
-                    if (!seq)
-                        return { ok: false, error: session.lastError() ?? "session log write failed" };
+                    const written = appendRequestCheckpoint(session, request);
+                    if (!written.seq)
+                        return { ok: false, error: session.lastError() ?? written.error ?? "session log write failed" };
                     const checkpoint = session.checkpoint?.();
                     return checkpoint && !checkpoint.ok
                         ? { ok: false, error: checkpoint.error ?? "checkpoint failed" }

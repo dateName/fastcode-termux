@@ -14,9 +14,17 @@ export declare const anthropicProvider: {
         delta: string;
         done: boolean;
         usage: {
+            costUsd: number;
+            cacheCreationInputTokens?: number;
+            cachedInputTokens?: number;
             inputTokens: number;
             outputTokens: number;
-            costUsd: number;
+        } | {
+            costUnknown: boolean;
+            cacheCreationInputTokens?: number;
+            cachedInputTokens?: number;
+            inputTokens: number;
+            outputTokens: number;
         };
     }, void, unknown>;
 };

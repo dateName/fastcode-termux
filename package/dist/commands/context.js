@@ -18,7 +18,7 @@ export const contextCommand = {
         return {
             message: [
                 `Context: ~${tokens.toLocaleString()} / ${meta.contextWindow.toLocaleString()} tokens (${percent.toFixed(1)}%)`,
-                `Compaction threshold: ${threshold.toLocaleString()} tokens (${Math.round(config.localThresholdRatio * 100)}%)${config.enabled ? "" : "  [disabled]"}`,
+                `Compaction threshold: ${threshold.toLocaleString()} tokens (${Math.round(config.localThresholdRatio * 100)}%, reserve ${config.reserveTokens.toLocaleString()} tok)${config.enabled ? "" : "  [disabled]"}`,
                 `Heap: ${heapMb.toFixed(1)} MB / ${config.heapLimitMb} MB${heapExceeded(config) ? "  [forced compaction]" : ""}`,
                 `Messages: ${ctx.state.history.length}  ·  chars/token: ~${meta.charsPerToken}`,
                 `Instructions: ${instructions.entries.length} file(s)${instructions.entries.length > 0 ? " · " + instructions.entries.map((entry) => `${entry.scope}:${entry.path}`).join(", ") : ""}`,

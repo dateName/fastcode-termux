@@ -6,7 +6,7 @@ export const costCommand = {
             `Provider: ${state.providerId}`,
             `Model:    ${state.model}`,
             `Tokens:   ${state.totalInputTokens} in / ${state.totalOutputTokens} out`,
-            `Cost:     ~$${Number(state.totalCostUsd ?? 0).toFixed(4)}`,
+            `Cost:     ${state.costUnknown ? "unknown (pricing unavailable)" : `~$${Number(state.totalCostUsd ?? 0).toFixed(4)}`}`,
         ];
         return { message: lines.join("\n") };
     },

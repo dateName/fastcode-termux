@@ -20,15 +20,17 @@ export declare const compactCommand: {
         compacted: {
             keepMessages: number;
             reason: string;
+            firstKeptSeq?: number;
             droppedSeqUnmapped?: boolean;
             droppedCount?: number;
             droppedToSeq?: number;
             droppedFromSeq?: number;
-            summaryRef: string;
             source: string;
             beforeTokens: number;
             afterTokens: number;
             droppedMessages: number;
+            archiveRef?: string;
+            summaryRef: string;
         };
         compactionCleaned?: undefined;
     };

@@ -17,7 +17,102 @@
 - Termux 实测修复：`lib/atomic-file.ts` 在 temp write/fill 后显式 `chmod` 目标 mode，避免 Termux umask 077 下 patch/原子写保留 0755 时变成 0700；#51 在 Termux 实跑通过。
 - 暂缓/门槛：B24 输入多字闪跳未解决（需 Termux 真 PTY）；B11 结构修复仍需 PTY 复验。
 
-### B. REQ-YQ 01–103 工作树登记与实现
+### B. 55 阶段 1：上下文预算与 request_checkpoint compact（2026-12-22 工作树）
+
+- `agent/context-budget.ts`：工具结果 50K token 阈值、5+5 行/1000 字符预览与环境变量配置（`FASTCODE_TOOL_RESULT_TOKEN_LIMIT` / `PREVIEW_LINES` / `PREVIEW_LINE_CHARS`）。
+- `agent/runner.ts`：native/legacy 两路径统一 offload；超阈值强制 `raw-output` 落盘（`force`）并仅将 preview + `rawRef` 写入 history；保存失败保留 bounded 原文并附结构化 hint，不伪造 rawRef。
+- `session/request-checkpoint.ts`：`request_checkpoint` v2 双模式（compact 默认/full 可选），system/history hash、fact seq 区间与增量引用；旧 JSONL 无 mode 按 legacy-full 兼容；app/headless/runtime 三处接入。
+- `session/raw-output.ts` + `session/log.ts`：raw artifact 按 mtime 的 best-effort 过期清理（默认 30 天；`FASTCODE_RAW_OUTPUT_RETENTION_DAYS`，0 关闭；不跟随 symlink）；单条 session entry 超 `FASTCODE_SESSION_ENTRY_WARN_BYTES`（默认 1MB）只告警不截断；`createSessionLog`/`openSessionLog` 启动清理；headless 有 `rawRef` 时不再重复写完整 `rawOutput`。
+- `agent/runner.ts` + app/headless/runtime：`beforeCompaction` 在替换 history 前追加轻量 `compaction_checkpoint` 辅助事实（脱敏最近用户请求预览）；不阻断压缩、不作唯一事实源。
+- `lib/diagnostics.ts`：doctor 输出 context budget 与 checkpoint mode；`docs/CONFIGURATION.md`、`MODULES.md`、`ARCHITECTURE.md` 同步；smoke +11 断言（662/662）。
+
+### C. 55-C01～C04：compaction 阈值/游标/overflow/归档（2026-12-22 工作树）
+
+- `agent/compaction.ts`：阈值 `min(ratio×window, window-reserveTokens)`（`FASTCODE_COMPACTION_RESERVE_TOKENS`，默认 16384）；`minReclaimTokens`（`FASTCODE_COMPACTION_MIN_RECLAIM_TOKENS`）不足返回 noop 且不写 summary/archive；`safeTailStart` 保持 tool call/result 配对、legacy 工具结果并保护最新用户请求；`firstKeptSeq` 游标；`isContextOverflowError` 分类；被丢弃完整中间历史脱敏归档 `summary-*.archive.md`（`writeArchiveFile`/`archiveFile`/`archiveRef`，旧引用纳入 stale 清理）。
+- `agent/runner.ts` + app/headless/runtime/commands：上下文超限且无部分输出时一次 force compact-and-retry（同 turn），事件/fact 带 `recovery:"overflow"`；部分输出/取消/再次失败不重放；`/context`/doctor 显示 reserve。
+- 测试：新增 55-C 断言 6 项（smoke 668/668）。
+
+### D. 55-B05：context ledger（2026-12-22 工作树）
+
+- 新增 `session/context-ledger.ts`：`applyContextLedger(facts, ledger)` 按 `coveredSeq` 增量折叠 goals/decisions/done/pending/verified/unverified/current，忽略已覆盖 seq 防重复；对内容脱敏、裁剪；`deriveContextLedger(facts)` 全量重建。
+- app/headless/runtime 在 `beforeCompaction` 生成的 `compaction_checkpoint` 附带 ledger（headless metadata 级省略 ledger）；ledger 仅为辅助，不替代 facts。
+- 测试：smoke 新增 B05 断言（669/669）。
+
+### E. 55-C06：L1 无模型旧工具结果清理（2026-12-22 工作树）
+
+- 新增 `agent/tool-result-pruner.ts`：只清最新人类 user 前、超过 minTokens（默认 2000）的 native `role:"tool"`；保留最近 N（默认 5）与 write/append/replace/apply_patch；placeholder 带工具名/目标/字符/rawRef；`FASTCODE_L1_CLEANUP` / `_KEEP_RECENT` / `_MIN_TOKENS` 可配。
+- `runner` 在压缩压力确认后、摘要前执行并将 entries 回传；app/headless/runtime 写 `tool_result_cleared` fact；`projection.factsToMessages` 预扫描该 fact 并应用同一占位（原始 tool_result fact 保留）。
+- 测试：新增 C06 三项断言（smoke 672/672）。
+
+### F. 55-B03：恢复校验与 summary cursor（2026-12-22 工作树）
+
+- `recovery-validation.ts`：校验 v2 compact `request_checkpoint` hash 格式、messageCount/toolNames、fact seq 区间 max/empty、deltaFromCheckpointSeq 引用；legacy-full 保持兼容跳过；返回 requestCheckpointCount。
+- `projection.ts`：`RecoveryDecision.summaryCursor` 记录最新 compacted 的 keepMessages/firstKeptSeq/droppedFromSeq/droppedToSeq/summaryRef/archiveRef/recovery。
+- 测试：新增 B03 两项断言（smoke 674/674）。
+
+### G. 55-D02：usage/cost 分桶（2026-12-22 工作树）
+
+- `types.ts` usage 增 `cachedInputTokens`/`cacheCreationInputTokens`/`reasoningTokens`/`costUnknown`。
+- `providers/openaiCompatible.ts` 解析 `prompt_tokens_details.cached_tokens`/`prompt_cache_hit_tokens`/`completion_tokens_details.reasoning_tokens`；`providers/anthropic.ts` 解析 `cache_read_input_tokens`/`cache_creation_input_tokens`；无 pricing 且已测得 usage 时标 `costUnknown: true`。
+- StatusBar/`/cost`/NDJSON `usage` 帧区分未知成本（`cost:unknown` / `unknown (pricing unavailable)` / `cost_usd:null` + `cost_unknown:true`）。
+- 测试：新增 D02 两项断言（smoke 676/676）。
+
+### H. 55-D01：provider prompt cache（2026-12-22 工作树）
+
+- `cache-policy.ts` 增 `promptCacheKeyFor`（稳定前缀哈希）与 `promptCachingEnabled`；`runner` 给 `ChatRequest` 传稳定 key；`ChatRequest` 增 `promptCacheKey`。
+- `providers/openaiCompatible.ts` 增 `StreamOptions.promptCacheKey` 能力开关，仅开启时在 body 发送 `prompt_cache_key`；`openai` provider 开启；`providers/anthropic.ts` 带 key 时 system 转 `cache_control:ephemeral` 文本块；其他 provider 不改请求体。
+- `FASTCODE_PROMPT_CACHE=0` 关闭；新增 D01 三项断言（smoke 679/679）。
+
+### I. 55-D03：cache miss 诊断（2026-12-22 工作树）
+
+- 新增 `session/usage-report.ts`：聚合 usage facts（input/output/cached/cacheWrite/reasoning/cost/costUnknownRequests/hitRate）并用最近两个 compact request_checkpoint 比较 system/toolNames/messageCount/historyHash 生成 `cacheMissReason`。
+- `lib/diagnostics.ts` 增加 `usageSummary` 与 `usage cache` 行；`scripts/eval-runtime.mjs --session-log` 汇总 usage 分桶/costUnknown/cacheMissReason 并扩展 self-test。
+- 测试：新增 D03 两项断言（smoke 681/681）。
+
+### J. 55-E02：`/compact status` 用户入口（2026-12-22 工作树）
+
+- `commands/compact.ts` 增加 `status` 子命令：显示 compaction on/off、当前模型阈值/ratio/reserve/keep/summary/minReclaim、request_checkpoint 模式、L1 cleanup 参数、最新 compacted 的 keep/firstKeptSeq/recovery/archive；更新 description。
+- 测试：新增 E02 smoke 断言（682/682）。
+
+### K. 55-C07/C08 部分：失败分类与压缩后归档提示（2026-12-22 工作树）
+
+- `compaction.ts`：`CompactionResult` 增加 `skipReason` 与 `summaryWriteFailed`/`archiveWriteFailed`；disabled/below_threshold/no_safe_range/min_reclaim_not_met 分类；summary marker 同步 `Archive file:` 提示。
+- `runner.ts`：overflow recovery 跳过时发出 notice 说明 skipReason；context-ledger/compaction_checkpoint 继续保留 plan/goal/file 辅助状态。
+- 测试：新增 C07 skipReason + C04 marker 归档断言（smoke 683/683）。
+
+### L. 55-E02：`/autocompact` 开关（2026-12-22 工作树）
+
+- `config/store.ts` 增加 `compactionEnabled`（默认 true）；`compactionConfigFromEnv` 在无显式 env 时尊重 config，显式 `FASTCODE_COMPACTION` 优先。
+- 新增 `commands/autocompact.ts`（on/off/status + picker），注册到命令表；AppActions 增 `setCompactionEnabled`；AppStateSnapshot 带 `compactionEnabled`。
+- 测试：新增 E02 `/autocompact` 断言（smoke 684/684）。
+
+### M. 55-C07：连续失败 breaker（2026-12-22 工作树）
+
+- `compaction.ts`：新增 `maxConsecutiveCompactionFailures`（默认 3，`FASTCODE_COMPACTION_FAILURE_LIMIT`）；`diagnostics` 显示 failure limit。
+- `runner.ts`：单 run 连续失败统计（no_safe_range/min_reclaim_not_met/summary/archive 写失败/overflow recovery 跳过）；达到上限打开 breaker，跳过后续自动压缩并发出 notice；成功压缩重置；修复 overflow recovery 写失败统计路径。
+- 测试：新增 breaker 配置/运行断言（smoke 686/686）。
+
+### N. 55-C08：压缩后 plan/active files 保留（2026-12-22 工作树）
+
+- `compaction.ts`：最新 `[plan]` system 消息从被摘要区中排除并原样插入新 history；`CompactionOptions` 接收 runner `activeFiles`，summary marker 附带最多 20 个 active file 路径摘要（脱敏）。
+- `runner.ts` 调用 compactMessages 时传 `activeFiles`；测试新增 C08 plan/active files 断言（smoke 687/687）。
+
+### O. 55-C04：archive recall（2026-12-22 工作树）
+
+- `compaction.ts` 新增 `safeCompactionArtifactPath` / `readCompactionArchive`：只允许 sessions 目录内 `summary-*.md` archive，解析 JSON 消息，index 越界返回明确错误。
+- `commands/compact.ts` 新增 `/compact archive <seq|latest> [index]`；无 index 返回 archive 元数据/有界预览，有 index 返回指定消息（8KB 截断）；注册 description。
+- 测试：新增 archive reader/command 断言（smoke 689/689）。
+- C08 追加：`compaction.ts` summary marker 增加被丢弃中间消息的 attachment 引用摘要（脱敏、最多 20）；新增 attachment 保留断言（smoke 692/692）。
+- E02 追加：新增 `commands/status.ts` `/status` 面板，汇总 runtime/context/compaction/checkpoint/L1/usage cache；新增 E02 断言（smoke 693/693）。
+- D04 部分：新增 `agent/summary-request.ts`（cache-safe summary request，前缀不变+尾部 instruction+promptCacheKey）；`maxStepsSummary` 改用该 builder；新增 D04 断言（smoke 694/694）。
+- D04 模型摘要 opt-in：`compaction.ts` 增 `modelSummaryEnabled`（`FASTCODE_COMPACTION_MODEL_SUMMARY`，默认 off）、`selectCompactionSlice`、`summaryOverride`；runner 模型摘要走 cache-safe request，记录 usage/cost，空/失败回退本地摘要、取消优先；新增两项 D04 断言（smoke 696/696）。
+
+### P. 55-A04：raw artifact 引用保护（2026-12-22 工作树）
+
+- `raw-output.ts` `cleanupExpiredRawOutputs` 在 mtime 过期后额外检查所属 session JSONL 是否包含该 rawRef；仍引用则跳过并计数 `protectedReferenced`；读取失败时保守保留；引用消失后下次清理删除。
+- `RawCleanupResult` 增 `protectedReferenced`；新增 reference-protection smoke 断言（smoke 691/691）。
+
+### C. REQ-YQ 01–103 工作树登记与实现
 
 - 恢复/会话：`RecoveryDecision`、`session/recovery-diff.ts`、`session/recovery-validation.ts`、`session/project-checkpoint.ts`、`session/context-refs.ts`、`session/ownership.ts`、`session/step-ledger.ts`；plan cursor/漂移矩阵/旧 projection 显式 rebuild/plan checkpoint/untrusted resume warning。
 - 流式/agent：`agent/stream-events.ts` partial tool-call 约束、`agent/replay-guard.ts`、`agent/repetition-guard.ts`、`agent/guard-config.ts`、`agent/cache-policy.ts`、`agent/prompt-assembly.ts`、`agent/wire-messages.ts`、`agent/token-pressure.ts`；`runner` 增加 `beforeRequest`、`onRetry`、`maxStepsSummary`、request envelope、aborted tool result。

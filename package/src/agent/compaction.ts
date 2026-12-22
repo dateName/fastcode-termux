@@ -1,13 +1,20 @@
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join, resolve, sep } from "node:path";
 import { estMessagesTokens, estTokens } from "../lib/model-meta.js";
 import { getPaths } from "../config/paths.js";
+import { loadConfig } from "../config/store.js";
 import type { ChatMessage } from "../types.js";
 import { parseToolCalls, stripToolCalls } from "./protocol.js";
+import { redactSensitive } from "./policy/sensitive.js";
 
 export interface CompactionConfig {
     enabled: boolean;
     localThresholdRatio: number;
+    reserveTokens: number;
+    minReclaimTokens: number;
+    maxConsecutiveCompactionFailures: number;
+    modelSummaryEnabled: boolean;
     keepTurns: number;
     serverCompactionAware: boolean;
     serverCompactThreshold?: number;
@@ -21,6 +28,10 @@ export interface CompactionConfig {
 export const DEFAULT_COMPACTION_CONFIG: CompactionConfig = {
     enabled: true,
     localThresholdRatio: 0.7,
+    reserveTokens: 16_384,
+    minReclaimTokens: 0,
+    maxConsecutiveCompactionFailures: 3,
+    modelSummaryEnabled: false,
     keepTurns: 6,
     serverCompactionAware: false,
     clampAboveServerByTokens: 8192,
@@ -37,12 +48,17 @@ export interface CompactionOptions {
     force?: boolean;
     forceReason?: "anchor";
     serverOpaqueState?: string;
+    activeFiles?: string[];
+    summaryOverride?: string;
 }
 
 export interface CompactionResult {
     messages: ChatMessage[];
     compacted: boolean;
     reason?: "threshold" | "heap" | "anchor";
+    skipReason?: "disabled" | "below_threshold" | "no_safe_range" | "min_reclaim_not_met";
+    summaryWriteFailed?: boolean;
+    archiveWriteFailed?: boolean;
     source: "local" | "server" | "none";
     beforeTokens: number;
     afterTokens: number;
@@ -53,16 +69,29 @@ export interface CompactionResult {
     droppedToSeq?: number;
     droppedCount?: number;
     droppedSeqUnmapped?: boolean;
+    firstKeptSeq?: number;
     keptMessages: number;
     summary?: string;
     summaryFile?: string;
+    archiveFile?: string;
 }
 
 export function compactionConfigFromEnv(): CompactionConfig {
     const config = { ...DEFAULT_COMPACTION_CONFIG };
-    const disabled = (process.env["FASTCODE_COMPACTION"] ?? "").trim().toLowerCase();
-    if (["0", "false", "no", "off"].includes(disabled))
+    const envCompaction = (process.env["FASTCODE_COMPACTION"] ?? "").trim().toLowerCase();
+    if (["0", "false", "no", "off"].includes(envCompaction))
         config.enabled = false;
+    else if (["1", "true", "yes", "on"].includes(envCompaction))
+        config.enabled = true;
+    else {
+        try {
+            if (loadConfig().compactionEnabled === false)
+                config.enabled = false;
+        }
+        catch {
+            // Invalid config must not crash compaction configuration.
+        }
+    }
     const heap = Number(process.env["FASTCODE_HEAP_LIMIT_MB"]);
     if (Number.isFinite(heap) && heap > 0)
         config.heapLimitMb = heap;
@@ -75,6 +104,20 @@ export function compactionConfigFromEnv(): CompactionConfig {
     const summaryTokens = Number(process.env["FASTCODE_COMPACTION_SUMMARY_TOKENS"]);
     if (Number.isFinite(summaryTokens) && summaryTokens > 0)
         config.maxSummaryTokens = Math.floor(summaryTokens);
+    const reserveTokens = Number(process.env["FASTCODE_COMPACTION_RESERVE_TOKENS"]);
+    if (Number.isFinite(reserveTokens) && reserveTokens >= 0)
+        config.reserveTokens = Math.floor(reserveTokens);
+    const minReclaimTokens = Number(process.env["FASTCODE_COMPACTION_MIN_RECLAIM_TOKENS"]);
+    if (Number.isFinite(minReclaimTokens) && minReclaimTokens >= 0)
+        config.minReclaimTokens = Math.floor(minReclaimTokens);
+    const failureLimit = Number(process.env["FASTCODE_COMPACTION_FAILURE_LIMIT"]);
+    if (Number.isFinite(failureLimit) && failureLimit >= 0)
+        config.maxConsecutiveCompactionFailures = Math.floor(failureLimit);
+    const modelSummary = (process.env["FASTCODE_COMPACTION_MODEL_SUMMARY"] ?? "").trim().toLowerCase();
+    if (["1", "true", "yes", "on"].includes(modelSummary))
+        config.modelSummaryEnabled = true;
+    else if (["0", "false", "no", "off"].includes(modelSummary))
+        config.modelSummaryEnabled = false;
     const anchorChars = Number(process.env["FASTCODE_ANCHOR_CHARS"]);
     if (Number.isFinite(anchorChars) && anchorChars >= 0)
         config.anchorChars = Math.floor(anchorChars);
@@ -88,11 +131,22 @@ export function compactionConfigFromEnv(): CompactionConfig {
 }
 
 export function localThresholdTokens(config: CompactionConfig, contextWindow: number): number {
-    const local = Math.floor(Math.max(1, contextWindow) * config.localThresholdRatio);
+    const window = Math.max(1, Math.floor(contextWindow));
+    const ratioThreshold = Math.floor(window * config.localThresholdRatio);
+    const reserveThreshold = Math.max(1, window - Math.max(0, Math.floor(config.reserveTokens)));
+    const local = Math.max(1, Math.min(ratioThreshold, reserveThreshold));
     if (config.serverCompactionAware && typeof config.serverCompactThreshold === "number" && config.serverCompactThreshold > 0) {
         return Math.max(local, config.serverCompactThreshold + config.clampAboveServerByTokens);
     }
     return local;
+}
+
+export function isContextOverflowError(error: unknown): boolean {
+    const candidate = error as { message?: unknown; code?: unknown; type?: unknown; status?: unknown } | undefined;
+    const text = [candidate?.message, candidate?.code, candidate?.type].filter(Boolean).join(" ").toLowerCase();
+    if (!text)
+        return false;
+    return /(context[_ -]?(length|window|limit)|maximum context|prompt (is )?too long|too many tokens|input (is )?too long|reduce the length|exceeds?.*(context|token limit))/.test(text);
 }
 
 export function heapExceeded(config: CompactionConfig): boolean {
@@ -124,10 +178,10 @@ export function compactMessages(messages: ChatMessage[], config: CompactionConfi
         keptMessages: messages.length,
     };
     if (!config.enabled)
-        return noop;
+        return { ...noop, skipReason: "disabled" };
     const threshold = localThresholdTokens(config, options.contextWindow);
     if (!options.force && !heap && beforeTokens <= threshold)
-        return noop;
+        return { ...noop, skipReason: "below_threshold" };
     const reason: "threshold" | "heap" | "anchor" = options.forceReason === "anchor" ? "anchor" : heap && beforeTokens <= threshold ? "heap" : "threshold";
     if (config.serverCompactionAware && options.serverOpaqueState) {
         return {
@@ -148,19 +202,24 @@ export function compactMessages(messages: ChatMessage[], config: CompactionConfi
         tailStart = Math.max(headCount + 1, messages.length - keep);
     }
     if (tailStart <= headCount)
-        return noop;
-    const middle = messages.slice(headCount, tailStart);
+        return { ...noop, skipReason: "no_safe_range" };
+    tailStart = safeTailStart(messages, tailStart, headCount);
+    if (tailStart <= headCount)
+        return { ...noop, skipReason: "no_safe_range" };
+    const rawMiddle = messages.slice(headCount, tailStart);
+    const preservedPlan = [...rawMiddle].reverse().find((message) => message.role === "system" && message.content.startsWith("[plan]"));
+    const middle = preservedPlan ? rawMiddle.filter((message) => message !== preservedPlan) : rawMiddle;
     const middleSeqs = middle.map((message) => message.seq).filter((seq): seq is number => typeof seq === "number" && Number.isFinite(seq));
-    const summary = buildSummary(middle, config, options);
-    const summaryFile = writeSummaryFile(summary);
-    const marker: ChatMessage = {
+    const summary = options.summaryOverride?.trim()
+        ? fitSummaryText(options.summaryOverride.trim(), config.maxSummaryTokens, options)
+        : buildSummary(middle, config, options);
+    const markerForBudget: ChatMessage = {
         role: "system",
         content: `[context compacted: ${middle.length} earlier messages were summarized to stay within the context window.` +
-            `${summaryFile ? ` Summary file: ${summaryFile}.` : ""} Recent turns are kept verbatim.` +
-            " If an earlier detail is missing, re-read that file with a tool.]\n\n" +
+            " Recent turns are kept verbatim. If an earlier detail is missing, re-read that file with a tool.]\n\n" +
             summary,
     };
-    let next = [...messages.slice(0, headCount), marker, ...messages.slice(tailStart)];
+    let next = [...messages.slice(0, headCount), markerForBudget, ...(preservedPlan ? [preservedPlan] : []), ...messages.slice(tailStart)];
     let afterTokens = messageTokens(next, options);
     // If summarization barely helped (the oversized message is in the verbatim
     // tail), slim the offenders in place. Without this the same blob makes the
@@ -179,6 +238,42 @@ export function compactMessages(messages: ChatMessage[], config: CompactionConfi
         });
         afterTokens = messageTokens(next, options);
     }
+    if (config.minReclaimTokens > 0 && beforeTokens - afterTokens < config.minReclaimTokens)
+        return { ...noop, skipReason: "min_reclaim_not_met" };
+    const archiveFile = writeArchiveFile(middle);
+    const summaryFile = writeSummaryFile(summary);
+    const activeFiles = (options.activeFiles ?? []).slice(0, 20);
+    const activeSummary = activeFiles.length > 0
+        ? ` Active files: ${activeFiles.map((file) => redactSensitive(file).text).join(", ")}.`
+        : "";
+    const attachmentRefs = new Set<string>();
+    for (const message of middle) {
+        for (const attachment of message.attachments ?? []) {
+            const ref = attachment.path ?? attachment.uri;
+            if (typeof ref === "string" && ref.trim()) {
+                attachmentRefs.add(redactSensitive(ref).text.slice(0, 240));
+                if (attachmentRefs.size >= 20)
+                    break;
+            }
+        }
+        if (attachmentRefs.size >= 20)
+            break;
+    }
+    const attachmentSummary = attachmentRefs.size > 0
+        ? ` Attachments: ${Array.from(attachmentRefs).join(", ")}.`
+        : "";
+    const marker: ChatMessage = {
+        role: "system",
+        content: `[context compacted: ${middle.length} earlier messages were summarized to stay within the context window.` +
+            `${summaryFile ? ` Summary file: ${summaryFile}.` : ""}` +
+            `${archiveFile ? ` Archive file: ${archiveFile}.` : ""}${activeSummary}${attachmentSummary} Recent turns are kept verbatim.` +
+            " If an earlier detail is missing, re-read that file with a tool.]\n\n" +
+            summary,
+    };
+    const markerIndex = headCount;
+    next = [...next.slice(0, markerIndex), marker, ...next.slice(markerIndex + 1)];
+    afterTokens = messageTokens(next, options);
+    const firstKeptSeq = messages[tailStart]?.seq;
     return {
         messages: next,
         compacted: true,
@@ -192,10 +287,100 @@ export function compactMessages(messages: ChatMessage[], config: CompactionConfi
         ...(middleSeqs.length > 0 ? { droppedFromSeq: Math.min(...middleSeqs), droppedToSeq: Math.max(...middleSeqs) } : {}),
         droppedCount: middle.length,
         ...(middleSeqs.length !== middle.length ? { droppedSeqUnmapped: true } : {}),
-        keptMessages: next.length - headCount - 1,
+        ...(typeof firstKeptSeq === "number" && Number.isFinite(firstKeptSeq) ? { firstKeptSeq } : {}),
+        keptMessages: next.length - headCount - 1 - (preservedPlan ? 1 : 0),
         summary,
-        summaryFile,
+        ...(summaryFile ? { summaryFile } : { summaryWriteFailed: true }),
+        ...(archiveFile ? { archiveFile } : { archiveWriteFailed: true }),
     };
+}
+
+export function selectCompactionSlice(
+    messages: ChatMessage[],
+    config: CompactionConfig,
+    _options: CompactionOptions,
+): { headCount: number; tailStart: number; middle: ChatMessage[]; preservedPlan?: ChatMessage; middleSeqs: number[] } | undefined {
+    if (!config.enabled)
+        return undefined;
+    const headCount = messages[0]?.role === "user" ? 1 : 0;
+    let keep = Math.max(2, Math.floor(config.keepTurns * 2));
+    let tailStart = Math.max(headCount, messages.length - keep);
+    if (tailStart <= headCount && messages.length >= headCount + 3) {
+        keep = Math.min(keep, Math.max(2, messages.length - headCount - 1));
+        tailStart = Math.max(headCount + 1, messages.length - keep);
+    }
+    if (tailStart <= headCount)
+        return undefined;
+    tailStart = safeTailStart(messages, tailStart, headCount);
+    if (tailStart <= headCount)
+        return undefined;
+    const rawMiddle = messages.slice(headCount, tailStart);
+    const preservedPlan = [...rawMiddle].reverse().find((message) => message.role === "system" && message.content.startsWith("[plan]"));
+    const middle = preservedPlan ? rawMiddle.filter((message) => message !== preservedPlan) : rawMiddle;
+    const middleSeqs = middle.map((message) => message.seq).filter((seq): seq is number => typeof seq === "number" && Number.isFinite(seq));
+    return { headCount, tailStart, middle, ...(preservedPlan ? { preservedPlan } : {}), middleSeqs };
+}
+
+function fitSummaryText(text: string, maxTokens: number, options: Pick<CompactionOptions, "providerId" | "model">): string {
+    const budget = Math.max(200, Math.floor(maxTokens));
+    const kept: string[] = [];
+    let used = 0;
+    for (const line of text.split(/\r?\n/)) {
+        const cost = estTokens(line + "\n", options);
+        if (used + cost > budget) {
+            kept.push("[... summary truncated ...]");
+            break;
+        }
+        kept.push(line);
+        used += cost;
+    }
+    return kept.join("\n").trimEnd() + "\n";
+}
+
+function isLegacyToolResultMessage(message: ChatMessage | undefined): boolean {
+    return message?.role === "user" && typeof message.content === "string" &&
+        message.content.startsWith("FastCode executed the requested local tools.");
+}
+
+function safeTailStart(messages: ChatMessage[], desired: number, minIndex: number): number {
+    let tail = Math.max(minIndex, Math.floor(desired));
+    let lastUser = -1;
+    for (let index = messages.length - 1; index >= minIndex; index -= 1) {
+        if (messages[index]?.role === "user" && !isLegacyToolResultMessage(messages[index])) {
+            lastUser = index;
+            break;
+        }
+    }
+    if (lastUser >= minIndex)
+        tail = Math.min(tail, lastUser);
+    let guard = 0;
+    while (tail > minIndex && tail < messages.length && guard < 1_000) {
+        guard += 1;
+        const message = messages[tail];
+        if (message?.role === "tool") {
+            const callId = message.toolCallId;
+            let owner = -1;
+            for (let index = tail - 1; index >= minIndex; index -= 1) {
+                const candidate = messages[index];
+                if (candidate?.role === "assistant" && Array.isArray(candidate.toolCalls) &&
+                    candidate.toolCalls.some((call) => call.id === callId)) {
+                    owner = index;
+                    break;
+                }
+            }
+            tail = owner >= 0 ? owner : Math.max(minIndex, tail - 1);
+            continue;
+        }
+        if (isLegacyToolResultMessage(message)) {
+            let owner = tail - 1;
+            while (owner > minIndex && messages[owner]?.role !== "assistant")
+                owner -= 1;
+            tail = messages[owner]?.role === "assistant" ? owner : Math.max(minIndex, tail - 1);
+            continue;
+        }
+        break;
+    }
+    return tail;
 }
 
 /** CompactMessages returns the same turn again if it recovers less than this. */
@@ -431,6 +616,68 @@ export function removeSummaryFile(file?: string): void {
     catch {
         // Best effort; an orphan summary is not worth failing compaction.
     }
+}
+
+export function writeArchiveFile(messages: ChatMessage[]): string | undefined {
+    try {
+        const dir = getPaths().sessions;
+        mkdirSync(dir, { recursive: true });
+        const payload = messages.map((message, index) => ({
+            index,
+            ...(typeof message.seq === "number" ? { seq: message.seq } : {}),
+            role: message.role,
+            content: redactSensitive(message.content ?? "").text,
+            ...(message.role === "assistant" && message.toolCalls
+                ? { toolCalls: JSON.parse(redactSensitive(JSON.stringify(message.toolCalls)).text) }
+                : {}),
+        }));
+        const body = JSON.stringify(payload, null, 2);
+        const digest = createHash("sha256").update(body).digest("hex");
+        const file = join(dir, `summary-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.archive.md`);
+        writeFileSync(file, `# Compaction archive\n\nversion: 1\nmessages: ${messages.length}\ndigest: sha256:${digest}\n\n${body}\n`, "utf8");
+        return file;
+    }
+    catch {
+        return undefined;
+    }
+}
+
+export function safeCompactionArtifactPath(ref: string): string | undefined {
+    if (typeof ref !== "string" || !/^summary-\d+.*\.md$/i.test(basename(ref)))
+        return undefined;
+    const sessions = resolve(getPaths().sessions) + sep;
+    const target = resolve(ref);
+    return target.startsWith(sessions) ? target : undefined;
+}
+
+export function readCompactionArchive(ref: string, messageIndex?: number): { ok: true; path: string; messageCount: number; text?: string; message?: any } | { ok: false; error: string } {
+    const file = safeCompactionArtifactPath(ref);
+    if (!file)
+        return { ok: false, error: "archive path is outside the sessions directory or not an archive file" };
+    let text: string;
+    try {
+        text = readFileSync(file, "utf8");
+    }
+    catch {
+        return { ok: false, error: "archive file is missing or unreadable" };
+    }
+    let messages: any[] = [];
+    const separator = text.lastIndexOf("\n\n");
+    if (separator >= 0) {
+        try {
+            const parsed = JSON.parse(text.slice(separator + 2));
+            if (Array.isArray(parsed))
+                messages = parsed;
+        }
+        catch {
+            // Return the raw archive text when its JSON body is malformed.
+        }
+    }
+    if (messageIndex === undefined)
+        return { ok: true, path: file, messageCount: messages.length, text };
+    if (!Number.isInteger(messageIndex) || messageIndex < 0 || messageIndex >= messages.length)
+        return { ok: false, error: `message index ${String(messageIndex)} is out of range (0..${Math.max(0, messages.length - 1)})` };
+    return { ok: true, path: file, messageCount: messages.length, message: messages[messageIndex] };
 }
 
 function writeSummaryFile(summary: string): string | undefined {

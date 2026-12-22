@@ -26,6 +26,19 @@ export interface CachePolicyResult {
     droppedAuto: number;
     warnings: string[];
 }
+export interface PromptCacheKeyInput {
+    providerId?: string;
+    model?: string;
+    system?: string;
+    toolNames?: string[];
+}
+export declare function promptCachingEnabled(): boolean;
+/**
+ * Stable route hint for providers that support prompt_cache_key. It depends
+ * only on the stable request prefix (provider/model/system/tool names), never
+ * on request ids, timestamps, or per-turn message content.
+ */
+export declare function promptCacheKeyFor(input: PromptCacheKeyInput): string;
 /**
  * Deterministic cache-breakpoint policy.
  *

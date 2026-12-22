@@ -1,11 +1,121 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { redactSensitive, RULESET_VERSION } from "../agent/policy/sensitive.js";
 
 export const RAW_OUTPUT_THRESHOLD_CHARS = 30_000;
 export const RAW_FILE_MAX_CHARS = 1_000_000;
 export const RAW_SESSION_MAX_CHARS = 50_000_000;
+export const RAW_OUTPUT_DEFAULT_RETENTION_DAYS = 30;
+
+export interface RawCleanupResult {
+    removed: number;
+    protectedReferenced: number;
+    sessionDirsPruned: number;
+    skippedSymlinks: number;
+}
+
+export function rawOutputRetentionDays(): number {
+    const raw = Number(process.env["FASTCODE_RAW_OUTPUT_RETENTION_DAYS"]);
+    if (!Number.isFinite(raw) || raw < 0)
+        return RAW_OUTPUT_DEFAULT_RETENTION_DAYS;
+    return Math.floor(raw);
+}
+
+function rawArtifactIsReferenced(sessionsDir: string, sessionName: string, rawRef: string): boolean {
+    const log = join(sessionsDir, `${sessionName}.jsonl`);
+    if (!existsSync(log))
+        return false;
+    try {
+        // Raw artifacts are session-scoped: protect a file while its owning
+        // session log still references it (including compacted/resumed logs).
+        return readFileSync(log, "utf8").includes(rawRef);
+    }
+    catch {
+        // If the reference cannot be checked, prefer keeping the artifact.
+        return true;
+    }
+}
+
+/**
+ * Best-effort age-based cleanup of session raw artifacts. It only removes
+ * regular files under <sessions>/outputs/<session>/ and never follows or
+ * deletes symlinks. Files still referenced by their owning session log are
+ * protected even when older than the retention window. Zero retention
+ * disables cleanup.
+ */
+export function cleanupExpiredRawOutputs(
+    sessionsDir: string,
+    options: { maxAgeDays?: number; now?: number } = {},
+): RawCleanupResult {
+    const result: RawCleanupResult = { removed: 0, protectedReferenced: 0, sessionDirsPruned: 0, skippedSymlinks: 0 };
+    const days = options.maxAgeDays ?? rawOutputRetentionDays();
+    if (days <= 0)
+        return result;
+    const now = options.now ?? Date.now();
+    const cutoff = now - days * 24 * 60 * 60 * 1000;
+    const root = join(sessionsDir, "outputs");
+    let rootInfo;
+    try {
+        rootInfo = lstatSync(root);
+    }
+    catch {
+        return result;
+    }
+    if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink())
+        return result;
+    let sessionEntries;
+    try {
+        sessionEntries = readdirSync(root, { withFileTypes: true });
+    }
+    catch {
+        return result;
+    }
+    for (const entry of sessionEntries) {
+        const sessionDir = join(root, entry.name);
+        try {
+            const info = lstatSync(sessionDir);
+            if (info.isSymbolicLink()) {
+                result.skippedSymlinks += 1;
+                continue;
+            }
+            if (!info.isDirectory())
+                continue;
+            for (const file of readdirSync(sessionDir, { withFileTypes: true })) {
+                const target = join(sessionDir, file.name);
+                try {
+                    const fileInfo = lstatSync(target);
+                    if (fileInfo.isSymbolicLink()) {
+                        result.skippedSymlinks += 1;
+                        continue;
+                    }
+                    if (!fileInfo.isFile())
+                        continue;
+                    if (fileInfo.mtimeMs < cutoff) {
+                        const rawRef = `outputs/${entry.name}/${file.name}`;
+                        if (rawArtifactIsReferenced(sessionsDir, entry.name, rawRef)) {
+                            result.protectedReferenced += 1;
+                            continue;
+                        }
+                        unlinkSync(target);
+                        result.removed += 1;
+                    }
+                }
+                catch {
+                    // best effort; another process may have removed it
+                }
+            }
+            if (readdirSync(sessionDir).length === 0) {
+                rmdirSync(sessionDir);
+                result.sessionDirsPruned += 1;
+            }
+        }
+        catch {
+            // best effort
+        }
+    }
+    return result;
+}
 
 export interface CollectionMeta {
     rawRef?: string;
@@ -48,7 +158,7 @@ function sessionRawBytes(sessionFile: string): number {
 }
 
 /** Persist the full tool output for a fact; redaction applies only to this file. */
-export function saveRawOutput(sessionFile: string, seq: number, content: string, droppedChars = 0): CollectionMeta {
+export function saveRawOutput(sessionFile: string, seq: number, content: string, droppedChars = 0, options: { force?: boolean } = {}): CollectionMeta {
     const outputChars = content.length;
     const base: CollectionMeta = {
         outputChars,
@@ -56,7 +166,7 @@ export function saveRawOutput(sessionFile: string, seq: number, content: string,
         redacted: 0,
         rulesetVersion: RULESET_VERSION,
     };
-    if (outputChars <= RAW_OUTPUT_THRESHOLD_CHARS)
+    if (!options.force && outputChars <= RAW_OUTPUT_THRESHOLD_CHARS)
         return base;
     if (outputChars > RAW_FILE_MAX_CHARS)
         return { ...base, droppedChars: outputChars, error: "too_large" };

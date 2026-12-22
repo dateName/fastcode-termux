@@ -14,11 +14,21 @@ import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, 
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { getPaths } from "../config/paths.js";
 import { removeSummaryFile } from "../agent/compaction.js";
-import { removeRawOutputsForSession } from "./raw-output.js";
+import { cleanupExpiredRawOutputs, removeRawOutputsForSession } from "./raw-output.js";
 import { realpathOf } from "../lib/realpath.js";
 import { buildProjection, factsContentHash, writeProjection } from "./projection.js";
 import { saveProjectCheckpoint } from "./project-checkpoint.js";
 const NL = String.fromCharCode(10);
+export const SESSION_ENTRY_WARN_BYTES = 1_000_000;
+export function sessionEntryWarnBytes() {
+    const raw = process.env["FASTCODE_SESSION_ENTRY_WARN_BYTES"];
+    if (raw === undefined || raw === "")
+        return SESSION_ENTRY_WARN_BYTES;
+    const value = Number(raw);
+    if (!Number.isFinite(value) || value < 0)
+        return SESSION_ENTRY_WARN_BYTES;
+    return value === 0 ? 0 : Math.floor(value);
+}
 export function sessionCacheLimitBytes() {
     const mb = Number(process.env["FASTCODE_SESSION_CACHE_MB"]);
     return (Number.isFinite(mb) && mb > 0 ? mb : 256) * 1024 * 1024;
@@ -103,6 +113,8 @@ function openLog(id, file, meta) {
     let degraded = false;
     let lastError;
     let warnedDegraded = false;
+    let largeEntryWarnings = 0;
+    const warnedLargeTypes = new Set();
     let seq = countLines(file);
     const projectCwd = typeof meta?.cwd === "string" && meta.cwd ? meta.cwd : process.cwd();
     const persistProjectCheckpoint = () => {
@@ -127,6 +139,17 @@ function openLog(id, file, meta) {
             return 0;
         const next = seq + 1;
         const line = JSON.stringify({ ts: Date.now(), seq: next, ...entry }) + NL;
+        const warnBytes = sessionEntryWarnBytes();
+        const lineBytes = Buffer.byteLength(line, "utf8");
+        if (warnBytes > 0 && lineBytes > warnBytes) {
+            largeEntryWarnings += 1;
+            const type = String(entry.type ?? "unknown");
+            if (!warnedLargeTypes.has(type)) {
+                warnedLargeTypes.add(type);
+                process.stderr.write(`[fastcode] large session entry type=${type} bytes=${lineBytes} exceeds soft limit ${warnBytes}; ` +
+                    "entry was written without truncation.\n");
+            }
+        }
         try {
             writeLine(file, line, String(entry.type ?? ""));
             seq = next;
@@ -163,6 +186,9 @@ function openLog(id, file, meta) {
         },
         lastError() {
             return lastError;
+        },
+        largeEntryWarnings() {
+            return largeEntryWarnings;
         },
         checkpoint() {
             if (degraded)
@@ -231,14 +257,21 @@ export function staleSummaryRefs(file) {
         return [];
     }
     const compacted = facts.filter((fact) => fact?.type === "compacted");
-    const latest = compacted.at(-1)?.summaryRef;
+    const latest = compacted.at(-1);
     return Array.from(new Set(compacted
-        .map((fact) => fact.summaryRef)
-        .filter((ref) => typeof ref === "string" && ref.length > 0 && ref !== latest)));
+        .flatMap((fact) => [fact.summaryRef, fact.archiveRef])
+        .filter((ref) => typeof ref === "string" && ref.length > 0 &&
+        ref !== latest?.summaryRef && ref !== latest?.archiveRef)));
 }
 export function createSessionLog(meta = {}) {
     const { sessions } = getPaths();
     mkdirSync(sessions, { recursive: true });
+    try {
+        cleanupExpiredRawOutputs(sessions);
+    }
+    catch {
+        // Raw-artifact retention is best-effort and must never block a session.
+    }
     const id = newId();
     const file = join(sessions, id + ".jsonl");
     return openLog(id, file, meta);
@@ -246,6 +279,12 @@ export function createSessionLog(meta = {}) {
 export function openSessionLog(file, meta = {}) {
     const { sessions } = getPaths();
     mkdirSync(sessions, { recursive: true });
+    try {
+        cleanupExpiredRawOutputs(sessions);
+    }
+    catch {
+        // Raw-artifact retention is best-effort and must never block a session.
+    }
     return openLog(undefined, existsSync(file) ? file : join(sessions, file), meta);
 }
 export function listSessions() {
@@ -509,7 +548,7 @@ function summaryRefsForFile(file) {
     try {
         return Array.from(new Set(readSession(file)
             .filter((fact) => fact?.type === "compacted")
-            .map((fact) => fact.summaryRef)
+            .flatMap((fact) => [fact.summaryRef, fact.archiveRef])
             .filter((ref) => typeof ref === "string" && ref.length > 0)));
     }
     catch {

@@ -18,7 +18,8 @@ import { PROVIDERS } from "../providers/index.js";
 import { CATALOG_PROVIDERS } from "../providers/catalog.js";
 import { listInstalledSkills, resolveRegistry } from "../skills/manager.js";
 import { listInstalledPlugins } from "../plugins/manager.js";
-import { findUnclosedSessions, fsyncMode, loggingEnabled, listSessions, sessionCacheLimitBytes } from "../session/log.js";
+import { findUnclosedSessions, fsyncMode, loggingEnabled, listSessions, readSession, sessionCacheLimitBytes } from "../session/log.js";
+import { summarizeUsageFacts } from "../session/usage-report.js";
 import { isTrusted } from "../config/trust.js";
 import { DEFAULT_DENY_PATTERNS, loopExemptTools } from "../agent/guards.js";
 import { toolMessageLimit, toolOutputLimit } from "../agent/limits.js";
@@ -28,6 +29,8 @@ import { grepMaxBytes, readManyMaxBytes, readMaxBytes, readScanMaxBytes } from "
 import { atomicFile } from "./atomic-file.js";
 import { normalizeEgressConfig } from "../agent/policy/egress.js";
 import { compactionConfigFromEnv, heapExceeded } from "../agent/compaction.js";
+import { contextBudgetConfigFromEnv } from "../agent/context-budget.js";
+import { requestCheckpointModeFromEnv } from "../session/request-checkpoint.js";
 import { SHELL_OUTPUT_LIMIT, shellPoolStats } from "../agent/shell-session.js";
 import { persistedToolCapability, resolveToolProtocol, runtimeToolCapability } from "../agent/protocol-mode.js";
 import { MODEL_META_UPDATED, getModelMeta, modelMetaOverridePath, modelMetaSource } from "./model-meta.js";
@@ -41,6 +44,18 @@ function nodeIsSupported() {
     const [reqMajor = 0, reqMinor = 0] = NODE_REQUIRED.split(".").map(Number);
     return major > reqMajor || (major === reqMajor && minor >= reqMinor);
 }
+function latestUsageSummary() {
+    const latest = listSessions()[0];
+    if (!latest)
+        return null;
+    try {
+        return summarizeUsageFacts(readSession(latest.file));
+    }
+    catch {
+        return null;
+    }
+}
+
 /** Largest run of identical consecutive tool_call facts in the latest session. */
 function latestRepeatStats() {
     const latest = listSessions()[0];
@@ -105,8 +120,10 @@ export function collectDiagnostics() {
     }
     const platform = detectPlatform();
     const compaction = compactionConfigFromEnv();
+    const contextBudget = contextBudgetConfigFromEnv();
     const shells = shellPoolStats();
     const recentRepeats = latestRepeatStats();
+    const usageSummary = latestUsageSummary();
     let authMode = "missing";
     try {
         if (paths?.auth && existsSync(paths.auth))
@@ -157,12 +174,18 @@ export function collectDiagnostics() {
         recentRepeatSession: recentRepeats?.session ?? null,
         recentRepeatTool: recentRepeats?.tool || null,
         recentRepeatCount: recentRepeats?.count ?? 0,
+        usageSummary,
         trustFile: paths?.trust,
         trusted: isTrusted(process.cwd()),
         shellDenyPatterns: DEFAULT_DENY_PATTERNS.length,
         allowDangerous: ["1", "true", "yes", "on"].includes((process.env["FASTCODE_ALLOW_DANGEROUS"] ?? "").trim().toLowerCase()),
         toolOutputLimit: toolOutputLimit(),
         toolMessageLimit: toolMessageLimit(),
+        toolResultTokenLimit: contextBudget.toolResultTokenLimit,
+        toolResultPreviewLines: contextBudget.previewHeadLines,
+        toolResultPreviewTailLines: contextBudget.previewTailLines,
+        toolResultPreviewLineChars: contextBudget.previewLineChars,
+        requestCheckpointMode: requestCheckpointModeFromEnv(),
         readMaxBytes: readMaxBytes(),
         readScanMaxBytes: readScanMaxBytes(),
         readManyMaxBytes: readManyMaxBytes(),
@@ -181,6 +204,9 @@ export function collectDiagnostics() {
         costBudgetUsd: positiveEnv("FASTCODE_COST_BUDGET_USD"),
         compactionEnabled: compaction.enabled,
         compactionRatio: compaction.localThresholdRatio,
+        compactionReserveTokens: compaction.reserveTokens,
+        compactionMinReclaimTokens: compaction.minReclaimTokens,
+        compactionFailureLimit: compaction.maxConsecutiveCompactionFailures,
         compactionKeepTurns: compaction.keepTurns,
         compactionSummaryTokens: compaction.maxSummaryTokens,
         compactionHeapMb: compaction.heapLimitMb,
@@ -261,14 +287,20 @@ export function formatDiagnostics(info) {
     lines.push("  shell guard   " + info.shellDenyPatterns + " legacy soft patterns" + (info.allowDangerous ? "   [FASTCODE_ALLOW_DANGEROUS is ON]" : ""));
     lines.push(`  guard config  loop window ${info.loopDetection.window} · read-only ${info.loopDetection.readOnlyThreshold} · side-effect ${info.loopDetection.sideEffectThreshold} · exempt ${info.loopDetection.exemptReadOnly ? "on" : "off"} · shell timeout ${info.shellTimeoutMs}ms · repetition ${info.repetitionGuard.mode} (${info.repetitionGuard.minRepeats}×/${info.repetitionGuard.minCoveredChars} chars)`);
     lines.push("  tool output   " + info.toolOutputLimit + " chars max (streaming cap) · " + info.toolMessageLimit + " chars per tool message");
+    lines.push(`  context budget tool result > ${info.toolResultTokenLimit} tokens offloads to rawRef (preview ${info.toolResultPreviewLines}+${info.toolResultPreviewTailLines} lines × ${info.toolResultPreviewLineChars} chars) · checkpoint ${info.requestCheckpointMode}`);
     lines.push(`  read limits   read ${info.readMaxBytes}B · scan ${info.readScanMaxBytes}B · read_many ${info.readManyMaxBytes}B · grep ${info.grepMaxBytes}B · shell ${info.shellOutputLimit}B`);
     lines.push(`  egress        ${info.egress.enabled ? "enforce" : "audit-only"} · mode ${info.egress.mode} · scan ${info.egress.maxScanBytes}B · paths ${info.egress.denyPaths} · globs ${info.egress.denyGlobs} · markers ${info.egress.denyContentMarkers}`);
     lines.push(`  budgets       ${info.tokenBudget > 0 ? "tokens ≤ " + info.tokenBudget : "token budget off"} · ${info.costBudgetUsd > 0 ? "$" + info.costBudgetUsd : "cost budget off"}`);
-    lines.push(`  compaction    ${info.compactionEnabled ? "on" : "off"} · ${Math.round(info.compactionRatio * 100)}% · keep ${info.compactionKeepTurns} turns · summary ${info.compactionSummaryTokens} tok · anchor ${info.anchorChars} chars · heap ${info.compactionHeapUsedMb.toFixed(1)}/${info.compactionHeapMb}MB${info.compactionForced ? " [FORCED]" : ""}${info.serverCompactionAware ? " · server-aware" : ""}`);
+    lines.push(`  compaction    ${info.compactionEnabled ? "on" : "off"} · ${Math.round(info.compactionRatio * 100)}% · reserve ${info.compactionReserveTokens} tok · min reclaim ${info.compactionMinReclaimTokens} tok · failure limit ${info.compactionFailureLimit} · keep ${info.compactionKeepTurns} turns · summary ${info.compactionSummaryTokens} tok · anchor ${info.anchorChars} chars · heap ${info.compactionHeapUsedMb.toFixed(1)}/${info.compactionHeapMb}MB${info.compactionForced ? " [FORCED]" : ""}${info.serverCompactionAware ? " · server-aware" : ""}`);
     lines.push(`  shell pool    ${info.shellActive} active · ${info.shellPool}/${info.shellPoolMax} resident · ${info.shellSpawns} spawns · cap ${info.shellMaxSpawn}/turn`);
     lines.push(`  loop exempt   ${info.loopExempt.length > 0 ? info.loopExempt.join(", ") : "(none)"}`);
     lines.push(`  model meta    ctx ${info.modelMeta.contextWindow} · ~${info.modelMeta.charsPerToken} chars/token · ${info.modelMeta.supportsTools ? "tools" : "no tools"} · ${info.modelMetaFile}`);
     lines.push(`  model price   ${info.modelMeta.pricing ? `$${info.modelMeta.pricing.inputUsdPerM ?? 0}/$${info.modelMeta.pricing.outputUsdPerM ?? 0} per 1M tokens` : "pricing unknown"} · source ${info.modelMetaSource} · updated ${info.modelMetaUpdated}`);
+    if (info.usageSummary) {
+        const usage = info.usageSummary;
+        const hit = usage.cacheHitRate === null ? "n/a" : `${(usage.cacheHitRate * 100).toFixed(1)}%`;
+        lines.push(`  usage cache   req ${usage.requests} · in ${usage.inputTokens} / out ${usage.outputTokens} · cached ${usage.cachedInputTokens} (${hit}) · cacheWrite ${usage.cacheCreationInputTokens} · reasoning ${usage.reasoningTokens} · cost unknown req ${usage.costUnknownRequests}${usage.cacheMissReason ? ` · last miss ${usage.cacheMissReason}` : ""}`);
+    }
     lines.push(`  sse timeout   ${info.requestIdleMs}ms request idle (config) · ${info.sseIdleMs}ms env fallback`);
     lines.push(`  tool protocol ${info.toolProtocol} (${info.toolProtocolMode}) · runtime ${info.toolCapability}${info.persistedToolCapability ? ` · persisted ${info.persistedToolCapability} (ignored in auto)` : ""}`);
     lines.push(`  provider      ${info.providerId} · model ${info.model}`);

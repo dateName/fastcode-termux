@@ -25,6 +25,8 @@ import { killCommand } from "./kill.js";
 import { cancelCommand } from "./cancel.js";
 import { steerCommand } from "./steer.js";
 import { compactCommand } from "./compact.js";
+import { autocompactCommand } from "./autocompact.js";
+import { statusCommand } from "./status.js";
 import { expandCommand } from "./expand.js";
 import { attachCommand } from "./attach.js";
 import { bgCommand } from "./bg.js";
@@ -61,6 +63,8 @@ export const COMMANDS = [
     cancelCommand,
     steerCommand,
     compactCommand,
+    autocompactCommand,
+    statusCommand,
     expandCommand,
     attachCommand,
     bgCommand,

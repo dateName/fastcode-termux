@@ -17,8 +17,10 @@ import { buildSkillsPrompt } from "./skills/manager.js";
 import { loadConfig, resolveApiKey } from "./config/store.js";
 import { getProviderOrThrow } from "./providers/index.js";
 import { resumeSession } from "./session/projection.js";
-import { createSessionLog, loggingEnabled } from "./session/log.js";
+import { createSessionLog, loggingEnabled, readSession } from "./session/log.js";
 import { saveRawOutput } from "./session/raw-output.js";
+import { appendRequestCheckpoint } from "./session/request-checkpoint.js";
+import { deriveContextLedger } from "./session/context-ledger.js";
 import { redactDeep, redactSensitive } from "./agent/policy/sensitive.js";
 import { discoverInstructions, formatInstructionPrompt } from "./session/instructions.js";
 import { cleanupProcesses } from "./lib/lifecycle.js";
@@ -45,7 +47,7 @@ function headlessLogLevelFromEnv(): HeadlessLogLevel {
     return "metadata";
 }
 
-const METADATA_OMIT = new Set(["content", "output", "rawOutput", "args", "hint", "text", "reason", "target", "oldText", "newText", "unified"]);
+const METADATA_OMIT = new Set(["content", "output", "rawOutput", "args", "hint", "text", "reason", "target", "oldText", "newText", "unified", "lastUserRequest", "ledger"]);
 
 function metadataEntry(entry: Record<string, any>): Record<string, any> {
     const out: Record<string, any> = {};
@@ -103,15 +105,14 @@ export async function runHeadless(options: HeadlessOptions): Promise<void> {
     const headlessSession = headlessLogLevel !== "off"
         ? createSessionLog({ providerId: config.providerId, model: config.model, cwd: process.cwd(), headlessLogLevel })
         : undefined;
-    const appendHeadless = (entry: Record<string, any>): void => {
+    const appendHeadless = (entry: Record<string, any>): number => {
         if (!headlessSession)
-            return;
+            return 0;
         if (headlessLogLevel === "full")
-            headlessSession.append(entry);
-        else if (headlessLogLevel === "redacted")
-            headlessSession.append(redactDeep(entry));
-        else
-            headlessSession.append(metadataEntry(entry));
+            return headlessSession.append(entry);
+        if (headlessLogLevel === "redacted")
+            return headlessSession.append(redactDeep(entry));
+        return headlessSession.append(metadataEntry(entry));
     };
     const stream = options.ui === "json" ? new EventStream(headlessSession?.id ?? headlessSessionId(options.resume)) : undefined;
     const provider = getProviderOrThrow(config.providerId);
@@ -253,8 +254,8 @@ export async function runHeadless(options: HeadlessOptions): Promise<void> {
             tools: protocol === "native" ? toolSchemas() : undefined,
             requestApproval,
             sessionFile: headlessSession?.file,
-            saveRawOutput: (content, dropped) => headlessSession
-                ? saveRawOutput(headlessSession.file, headlessSession.nextSeq(), content, dropped)
+            saveRawOutput: (content, dropped, offloadOptions) => headlessSession
+                ? saveRawOutput(headlessSession.file, headlessSession.nextSeq(), content, dropped, offloadOptions)
                 : undefined,
             onRetry: (attempt) => {
                 appendHeadless({
@@ -276,21 +277,37 @@ export async function runHeadless(options: HeadlessOptions): Promise<void> {
                     sample: redactSensitive(hit.unit).text,
                 });
             },
+            beforeCompaction: (checkpoint) => {
+                let ledger;
+                if (headlessSession?.file) {
+                    try {
+                        ledger = deriveContextLedger(readSession(headlessSession.file));
+                    }
+                    catch {
+                        ledger = undefined;
+                    }
+                }
+                appendHeadless({
+                    type: "compaction_checkpoint",
+                    version: 1,
+                    ...checkpoint,
+                    ...(ledger ? { ledger } : {}),
+                    lastUserRequest: checkpoint.lastUserRequest ? redactSensitive(checkpoint.lastUserRequest).text : undefined,
+                });
+            },
+            onToolResultsPruned: (entries) => {
+                appendHeadless({
+                    type: "tool_result_cleared",
+                    version: 1,
+                    entries,
+                });
+            },
             beforeRequest: (request) => {
                 if (!headlessSession || !loggingEnabled())
                     return { ok: true };
-                const before = headlessSession.count();
-                appendHeadless({
-                    type: "request_checkpoint",
-                    turn: request.turn,
-                    providerId: request.providerId,
-                    model: request.model,
-                    system: request.system ? redactSensitive(request.system).text : undefined,
-                    messages: redactDeep(request.messages),
-                    toolNames: request.toolNames,
-                });
-                if (headlessSession.count() === before && headlessSession.degraded())
-                    return { ok: false, error: headlessSession.lastError() ?? "session log write failed" };
+                const written = appendRequestCheckpoint(headlessSession, request, appendHeadless);
+                if (!written.seq)
+                    return { ok: false, error: headlessSession.lastError() ?? written.error ?? "session log write failed" };
                 const checkpoint = headlessSession.checkpoint?.();
                 return checkpoint && !checkpoint.ok
                     ? { ok: false, error: checkpoint.error ?? "checkpoint failed" }
@@ -316,7 +333,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<void> {
             if (event.type === "tool_call")
                 appendHeadless({ type: "tool_call", id: event.id, tool: event.call.tool, args: event.call, native: Boolean(event.native) });
             if (event.type === "tool_result")
-                appendHeadless({ type: "tool_result", id: event.id, tool: event.call.tool, ok: event.ok, output: event.output, ...(event.rawOutput ? { rawOutput: event.rawOutput } : {}), ...(event.rawRef ? { rawRef: event.rawRef } : {}), ...(event.collection ? { collection: event.collection } : {}) });
+                appendHeadless({ type: "tool_result", id: event.id, tool: event.call.tool, ok: event.ok, output: event.output, ...(event.rawOutput && !event.rawRef ? { rawOutput: event.rawOutput } : {}), ...(event.rawRef ? { rawRef: event.rawRef } : {}), ...(event.collection ? { collection: event.collection } : {}) });
             if (event.type === "notice")
                 appendHeadless({ type: "notice", content: event.text });
             if (event.type === "usage")
@@ -327,7 +344,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<void> {
                 if (event.summaryFile)
                     headlessSummaries.add(event.summaryFile);
                 headlessCompaction = { source: event.source, summaryRef: event.summaryFile ?? null };
-                appendHeadless({ type: "compacted", source: event.source, summaryRef: event.summaryFile, reason: event.reason, beforeTokens: event.beforeTokens, afterTokens: event.afterTokens, droppedMessages: event.droppedMessages, keepMessages: event.keptMessages });
+                appendHeadless({ type: "compacted", source: event.source, summaryRef: event.summaryFile, ...(event.archiveFile ? { archiveRef: event.archiveFile } : {}), reason: event.reason, beforeTokens: event.beforeTokens, afterTokens: event.afterTokens, droppedMessages: event.droppedMessages, keepMessages: event.keptMessages, ...(event.firstKeptSeq !== undefined ? { firstKeptSeq: event.firstKeptSeq } : {}), ...(event.recovery ? { recovery: event.recovery } : {}) });
                 if (event.reason === "anchor") {
                     const checkpoint = headlessSession?.checkpoint?.();
                     if (checkpoint && !checkpoint.ok && checkpoint.error) {

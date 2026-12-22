@@ -47,6 +47,15 @@ export interface ProjectionReadResult {
 }
 export declare const RECOVERY_CONTRACT_VERSION = 1;
 export type RecoveryAction = "start" | "resume" | "restart";
+export interface SummaryCursorDecision {
+    keepMessages: number;
+    firstKeptSeq?: number;
+    droppedFromSeq?: number;
+    droppedToSeq?: number;
+    summaryRef?: string;
+    archiveRef?: string;
+    recovery?: "overflow";
+}
 export interface RecoveryDecision {
     version: number;
     action: RecoveryAction;
@@ -60,6 +69,7 @@ export interface RecoveryDecision {
     failureReason?: string;
     divergence: RecoveryDivergence;
     planCursor: PlanCursorDecision;
+    summaryCursor?: SummaryCursorDecision;
     validation: RecoveryValidation;
     readbackVerified: boolean;
     rebuilt: boolean;

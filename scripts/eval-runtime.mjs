@@ -216,7 +216,20 @@ function summarizeSessionLog(file) {
     let toolErrors = 0;
     let checkpoints = 0;
     let compactions = 0;
-    const usage = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
+    const usage = {
+        inputTokens: 0,
+        outputTokens: 0,
+        cachedInputTokens: 0,
+        cacheCreationInputTokens: 0,
+        reasoningTokens: 0,
+        costUsd: 0,
+        costUnknownRequests: 0,
+        cacheHitRate: null,
+        cacheMissReason: null,
+    };
+    let latestCheckpoint;
+    let previousCheckpoint;
+    let latestUsage;
     const toolNames = new Map();
     for (const fact of facts) {
         const ts = Number(fact?.ts);
@@ -240,10 +253,44 @@ function summarizeSessionLog(file) {
             checkpoints += 1;
         else if (fact?.type === "compacted")
             compactions += 1;
-        else if (fact?.type === "usage") {
-            usage.inputTokens += Number(fact.usage?.inputTokens ?? 0) || 0;
-            usage.outputTokens += Number(fact.usage?.outputTokens ?? 0) || 0;
-            usage.costUsd += Number(fact.usage?.costUsd ?? 0) || 0;
+        else if (fact?.type === "request_checkpoint" && fact.version === 2 && fact.mode === "compact") {
+            previousCheckpoint = latestCheckpoint;
+            latestCheckpoint = fact;
+        }
+        else if (fact?.type === "usage" && fact.usage) {
+            latestUsage = fact.usage;
+            usage.inputTokens += Number(fact.usage.inputTokens ?? 0) || 0;
+            usage.outputTokens += Number(fact.usage.outputTokens ?? 0) || 0;
+            usage.cachedInputTokens += Number(fact.usage.cachedInputTokens ?? 0) || 0;
+            usage.cacheCreationInputTokens += Number(fact.usage.cacheCreationInputTokens ?? 0) || 0;
+            usage.reasoningTokens += Number(fact.usage.reasoningTokens ?? 0) || 0;
+            const cost = Number(fact.usage.costUsd);
+            if (Number.isFinite(cost) && fact.usage.costUsd !== undefined)
+                usage.costUsd += cost;
+            if (fact.usage.costUnknown === true || (fact.usage.costUsd === undefined && (fact.usage.inputTokens !== undefined || fact.usage.outputTokens !== undefined)))
+                usage.costUnknownRequests += 1;
+        }
+    }
+    usage.cacheHitRate = usage.inputTokens > 0 ? usage.cachedInputTokens / usage.inputTokens : null;
+    if (latestUsage) {
+        const cached = Number(latestUsage.cachedInputTokens);
+        if (latestUsage.cachedInputTokens === undefined)
+            usage.cacheMissReason = "cache_not_reported";
+        else if (cached === 0) {
+            if (!previousCheckpoint || !latestCheckpoint)
+                usage.cacheMissReason = "first_request_or_no_checkpoint";
+            else if (previousCheckpoint.systemHash !== latestCheckpoint.systemHash)
+                usage.cacheMissReason = "system_changed";
+            else if (JSON.stringify(previousCheckpoint.toolNames ?? []) !== JSON.stringify(latestCheckpoint.toolNames ?? []))
+                usage.cacheMissReason = "tools_changed";
+            else {
+                const previousCount = Number(previousCheckpoint.messageCount);
+                const latestCount = Number(latestCheckpoint.messageCount);
+                usage.cacheMissReason = Number.isFinite(previousCount) && Number.isFinite(latestCount) &&
+                    (latestCount < previousCount || (latestCount === previousCount && previousCheckpoint.historyHash !== latestCheckpoint.historyHash))
+                    ? "history_rewritten"
+                    : "prefix_stable_cache_miss";
+            }
         }
     }
     return {
@@ -305,11 +352,14 @@ function selfTest() {
             { ts: 1200, seq: 3, type: "tool_call", id: "t1", tool: "read_file" },
             { ts: 1300, seq: 4, type: "tool_result", id: "t1", tool: "read_file", ok: false },
             { ts: 1400, seq: 5, type: "checkpoint", turn: 1 },
-            { ts: 1500, seq: 6, type: "usage", usage: { inputTokens: 10, outputTokens: 5, costUsd: 0.01 } },
+            { ts: 1500, seq: 6, type: "usage", usage: { inputTokens: 10, outputTokens: 5, cachedInputTokens: 4, costUsd: 0.01 } },
+            { ts: 1600, seq: 7, type: "usage", usage: { inputTokens: 20, outputTokens: 5, cachedInputTokens: 0, costUnknown: true } },
         ].map((fact) => JSON.stringify(fact)).join("\n") + "\n", "utf8");
         const sessionSummary = summarizeSessionLog(sessionFile);
         if (sessionSummary.metrics.toolCalls !== 1 || sessionSummary.metrics.toolErrors !== 1 ||
-            sessionSummary.metrics.checkpoints !== 1 || sessionSummary.metrics.usage.inputTokens !== 10 ||
+            sessionSummary.metrics.checkpoints !== 1 || sessionSummary.metrics.usage.inputTokens !== 30 ||
+            sessionSummary.metrics.usage.cachedInputTokens !== 4 ||
+            sessionSummary.metrics.usage.costUnknownRequests !== 1 ||
             sessionSummary.tools.read_file !== 1)
             throw new Error("self-test session summary mismatch: " + JSON.stringify(sessionSummary));
         console.log("eval runtime: self-test PASS");

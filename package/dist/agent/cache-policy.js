@@ -1,3 +1,23 @@
+import { createHash } from "node:crypto";
+export function promptCachingEnabled() {
+    const raw = (process.env["FASTCODE_PROMPT_CACHE"] ?? "").trim().toLowerCase();
+    return !["0", "false", "no", "off"].includes(raw);
+}
+/**
+ * Stable route hint for providers that support prompt_cache_key. It depends
+ * only on the stable request prefix (provider/model/system/tool names), never
+ * on request ids, timestamps, or per-turn message content.
+ */
+export function promptCacheKeyFor(input) {
+    const canonical = JSON.stringify({
+        providerId: input.providerId ?? "",
+        model: input.model ?? "",
+        system: input.system ?? "",
+        toolNames: input.toolNames ?? [],
+    });
+    const digest = createHash("sha256").update(canonical).digest("hex").slice(0, 16);
+    return `fc:${input.providerId ?? "unknown"}:${input.model ?? "unknown"}:${digest}`;
+}
 function nonNegativeInt(value, fallback) {
     const n = Number(value);
     return Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback;

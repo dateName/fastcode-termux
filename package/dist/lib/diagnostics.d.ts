@@ -20,7 +20,7 @@ export declare function collectDiagnostics(): {
     providerId: any;
     model: any;
     keyPresent: boolean;
-    keyStatus: "ok" | "missing" | "unbound";
+    keyStatus: "ok" | "unbound" | "missing";
     keyEnv: string;
     skillsInstalled: number;
     skillsRegistry: string;
@@ -32,7 +32,7 @@ export declare function collectDiagnostics(): {
     enabledPlugins: any;
     sessionLogEnabled: boolean;
     sessionCacheMb: number;
-    sessionFsync: "auto" | "off" | "on";
+    sessionFsync: "off" | "auto" | "on";
     unclosedSessions: number;
     sessionsDir: any;
     sessionsCount: number;
@@ -40,12 +40,18 @@ export declare function collectDiagnostics(): {
     recentRepeatSession: string;
     recentRepeatTool: string;
     recentRepeatCount: number;
+    usageSummary: import("../session/usage-report.js").UsageSummary;
     trustFile: any;
     trusted: boolean;
     shellDenyPatterns: number;
     allowDangerous: boolean;
     toolOutputLimit: number;
     toolMessageLimit: number;
+    toolResultTokenLimit: number;
+    toolResultPreviewLines: number;
+    toolResultPreviewTailLines: number;
+    toolResultPreviewLineChars: number;
+    requestCheckpointMode: import("../session/request-checkpoint.js").RequestCheckpointMode;
     readMaxBytes: number;
     readScanMaxBytes: number;
     readManyMaxBytes: number;
@@ -64,6 +70,9 @@ export declare function collectDiagnostics(): {
     costBudgetUsd: number;
     compactionEnabled: boolean;
     compactionRatio: number;
+    compactionReserveTokens: number;
+    compactionMinReclaimTokens: number;
+    compactionFailureLimit: number;
     compactionKeepTurns: number;
     compactionSummaryTokens: number;
     compactionHeapMb: number;

@@ -3,7 +3,7 @@
  * FastCode smoke test — structural and behavioural checks on the compiled package.
  * Usage (from the project root):  node scripts/smoke-test.mjs
  */
-import { readdirSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, linkSync, existsSync, writeFileSync, readFileSync, chmodSync, statSync, realpathSync } from "node:fs";
+import { readdirSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, linkSync, existsSync, writeFileSync, readFileSync, chmodSync, statSync, realpathSync, utimesSync } from "node:fs";
 import { copyFile as fsCopyFile, open as fsOpen, rename as fsRename } from "node:fs/promises";
 import { join, dirname, resolve } from "node:path";
 import { tmpdir } from "node:os";
@@ -237,6 +237,58 @@ finally {
 ok("B2-04 Anthropic premature EOF is reported as incomplete",
     anthropicEofError?.name === "IncompleteStreamError" && /message_stop/.test(String(anthropicEofError?.message)),
     JSON.stringify({ name: anthropicEofError?.name, message: String(anthropicEofError?.message ?? "") }));
+const savedFetchForAnthropicUsage = globalThis.fetch;
+let anthropicUsage;
+globalThis.fetch = async () => new Response(
+    [
+        `data: ${JSON.stringify({ type: "message_start", message: { usage: { input_tokens: 1000, cache_read_input_tokens: 300, cache_creation_input_tokens: 50 } } })}`,
+        `data: ${JSON.stringify({ type: "message_delta", usage: { output_tokens: 20 } })}`,
+        `data: ${JSON.stringify({ type: "message_stop" })}`,
+        "",
+    ].join("\n\n"),
+    { status: 200, headers: { "content-type": "text/event-stream" } },
+);
+try {
+    for await (const chunk of anthropicProviderForEof.stream({ model: "claude-unknown", messages: [{ role: "user", content: "hi" }], maxOutputTokens: 128 }, "k")) {
+        if (chunk.usage)
+            anthropicUsage = chunk.usage;
+    }
+}
+finally {
+    globalThis.fetch = savedFetchForAnthropicUsage;
+}
+ok("55-D02 Anthropic usage preserves cache buckets and marks unknown pricing",
+    anthropicUsage?.inputTokens === 1000 && anthropicUsage?.outputTokens === 20 &&
+        anthropicUsage?.cachedInputTokens === 300 && anthropicUsage?.cacheCreationInputTokens === 50 &&
+        anthropicUsage?.costUnknown === true && anthropicUsage?.costUsd === undefined,
+    JSON.stringify(anthropicUsage));
+const savedFetchForAnthropicCache = globalThis.fetch;
+let anthropicCacheBody;
+globalThis.fetch = async (_url, init) => {
+    anthropicCacheBody = JSON.parse(String(init?.body ?? "{}"));
+    return new Response(
+        `data: ${JSON.stringify({ type: "message_stop" })}\n\n`,
+        { status: 200, headers: { "content-type": "text/event-stream" } },
+    );
+};
+try {
+    for await (const _ of anthropicProviderForEof.stream({
+        model: "claude-sonnet-5.5",
+        messages: [{ role: "user", content: "hi" }],
+        system: "stable system",
+        promptCacheKey: "fc:anthropic:claude-sonnet-5.5:abc",
+        maxOutputTokens: 128,
+    }, "k"))
+        void _;
+}
+finally {
+    globalThis.fetch = savedFetchForAnthropicCache;
+}
+ok("55-D01 Anthropic adds ephemeral cache_control only with a prompt cache key",
+    Array.isArray(anthropicCacheBody?.system) && anthropicCacheBody.system[0]?.type === "text" &&
+        anthropicCacheBody.system[0]?.text === "stable system" &&
+        anthropicCacheBody.system[0]?.cache_control?.type === "ephemeral",
+    JSON.stringify(anthropicCacheBody?.system));
 const redactedErrorServer = createServer((req, res) => {
     req.on("data", () => { });
     req.on("end", () => {
@@ -321,6 +373,119 @@ for await (const chunk of compatible.streamChatCompletion({ model: "gpt-4o", mes
 costServer.close();
 ok("openai-compatible usage includes costUsd from built-in pricing",
     costUsage?.costUsd === 7.5, JSON.stringify(costUsage));
+const detailedUsageServer = createServer((req, res) => {
+    req.on("data", () => { });
+    req.on("end", () => {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 1000, completion_tokens: 200, total_tokens: 1200, prompt_tokens_details: { cached_tokens: 600 }, completion_tokens_details: { reasoning_tokens: 50 } } })}\n\n`);
+        res.write("data: [DONE]\n\n");
+        res.end();
+    });
+});
+await new Promise((resolve) => detailedUsageServer.listen(0, "127.0.0.1", resolve));
+let detailedUsage;
+for await (const chunk of compatible.streamChatCompletion({ model: "mystery-model", messages: [] }, { baseUrl: `http://127.0.0.1:${detailedUsageServer.address().port}/v1`, apiKey: "k", providerId: "mock" })) {
+    if (chunk.usage)
+        detailedUsage = chunk.usage;
+}
+detailedUsageServer.close();
+ok("55-D02 OpenAI-compatible usage separates cache/reasoning buckets and unknown cost",
+    detailedUsage?.inputTokens === 1000 && detailedUsage?.outputTokens === 200 &&
+        detailedUsage?.cachedInputTokens === 600 && detailedUsage?.reasoningTokens === 50 &&
+        detailedUsage?.costUnknown === true && detailedUsage?.costUsd === undefined,
+    JSON.stringify(detailedUsage));
+const promptCacheBodies = [];
+const promptCacheServer = createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (chunk) => chunks.push(chunk));
+    req.on("end", () => {
+        try {
+            promptCacheBodies.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+        }
+        catch {
+            promptCacheBodies.push(null);
+        }
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n`);
+        res.write("data: [DONE]\n\n");
+        res.end();
+    });
+});
+await new Promise((resolve) => promptCacheServer.listen(0, "127.0.0.1", resolve));
+const promptCacheBase = `http://127.0.0.1:${promptCacheServer.address().port}/v1`;
+for await (const _ of compatible.streamChatCompletion({
+    model: "mystery-model",
+    messages: [{ role: "user", content: "hi" }],
+    promptCacheKey: "fc:mock:mystery-model:abc",
+}, { baseUrl: promptCacheBase, apiKey: "k", promptCacheKey: true }))
+    void _;
+for await (const _ of compatible.streamChatCompletion({
+    model: "mystery-model",
+    messages: [{ role: "user", content: "hi" }],
+    promptCacheKey: "fc:mock:mystery-model:abc",
+}, { baseUrl: promptCacheBase, apiKey: "k" }))
+    void _;
+promptCacheServer.close();
+ok("55-D01 OpenAI-compatible sends stable prompt_cache_key only when capability is enabled",
+    promptCacheBodies.length === 2 && promptCacheBodies[0]?.prompt_cache_key === "fc:mock:mystery-model:abc" &&
+        promptCacheBodies[1]?.prompt_cache_key === undefined,
+    JSON.stringify(promptCacheBodies));
+const promptCacheModule = await load("agent/cache-policy.js");
+const cacheKeyA = promptCacheModule.promptCacheKeyFor({ providerId: "mock", model: "m", system: "sys", toolNames: ["a", "b"] });
+const cacheKeyB = promptCacheModule.promptCacheKeyFor({ providerId: "mock", model: "m", system: "sys", toolNames: ["a", "b"] });
+const cacheKeyC = promptCacheModule.promptCacheKeyFor({ providerId: "mock", model: "m", system: "sys2", toolNames: ["a", "b"] });
+ok("55-D01 prompt cache key is stable for the same prefix and changes with system/tools",
+    /^fc:mock:m:[0-9a-f]{16}$/.test(cacheKeyA) && cacheKeyA === cacheKeyB && cacheKeyA !== cacheKeyC,
+    JSON.stringify({ cacheKeyA, cacheKeyB, cacheKeyC }));
+const summaryRequestModule = await load("agent/summary-request.js");
+const summaryPrefix = [
+    { role: "user", content: "prefix question" },
+    { role: "assistant", content: "prefix answer" },
+];
+const cacheSafeSummary = summaryRequestModule.buildCacheSafeSummaryRequest({
+    history: summaryPrefix,
+    system: "stable system",
+    tools: [{ type: "function", function: { name: "read_file", description: "read", parameters: {} } }],
+    promptCacheKey: "fc:mock:m:abc",
+    instruction: "summarize now",
+});
+ok("55-D04 cache-safe summary request keeps the exact prefix and appends only the instruction",
+    cacheSafeSummary.instructionIndex === 2 && cacheSafeSummary.messages.length === 3 &&
+        JSON.stringify(cacheSafeSummary.messages.slice(0, 2)) === JSON.stringify(summaryPrefix) &&
+        cacheSafeSummary.messages[2].role === "user" && cacheSafeSummary.messages[2].content === "summarize now" &&
+        cacheSafeSummary.system === "stable system" && cacheSafeSummary.promptCacheKey === "fc:mock:m:abc" &&
+        cacheSafeSummary.tools?.length === 1,
+    JSON.stringify(cacheSafeSummary));
+const d04CompactionModule = await load("agent/compaction.js");
+const savedModelSummaryEnv = process.env.FASTCODE_COMPACTION_MODEL_SUMMARY;
+process.env.FASTCODE_COMPACTION_MODEL_SUMMARY = "1";
+const modelSummaryConfig = d04CompactionModule.compactionConfigFromEnv();
+if (savedModelSummaryEnv === undefined) delete process.env.FASTCODE_COMPACTION_MODEL_SUMMARY; else process.env.FASTCODE_COMPACTION_MODEL_SUMMARY = savedModelSummaryEnv;
+ok("55-D04 model summary is opt-in and enabled by env",
+    d04CompactionModule.DEFAULT_COMPACTION_CONFIG.modelSummaryEnabled === false && modelSummaryConfig.modelSummaryEnabled === true,
+    JSON.stringify({ default: d04CompactionModule.DEFAULT_COMPACTION_CONFIG.modelSummaryEnabled, env: modelSummaryConfig.modelSummaryEnabled }));
+const usageReportModule = await load("session/usage-report.js");
+const usageSummary = usageReportModule.summarizeUsageFacts([
+    { seq: 1, type: "request_checkpoint", version: 2, mode: "compact", systemHash: "sha256:" + "a".repeat(64), toolNames: ["read_file"], messageCount: 2, historyHash: "sha256:" + "b".repeat(64) },
+    { seq: 2, type: "usage", usage: { inputTokens: 1000, outputTokens: 100, cachedInputTokens: 0, costUnknown: true } },
+    { seq: 3, type: "request_checkpoint", version: 2, mode: "compact", systemHash: "sha256:" + "c".repeat(64), toolNames: ["read_file"], messageCount: 3, historyHash: "sha256:" + "d".repeat(64) },
+    { seq: 4, type: "usage", usage: { inputTokens: 1200, outputTokens: 50, cachedInputTokens: 0, costUnknown: true } },
+]);
+ok("55-D03 usage summary aggregates cache/cost buckets and diagnoses system cache miss",
+    usageSummary.requests === 2 && usageSummary.inputTokens === 2200 && usageSummary.outputTokens === 150 &&
+        usageSummary.cacheHitRate === 0 && usageSummary.costUnknownRequests === 2 &&
+        usageSummary.cacheMissReason === "system_changed",
+    JSON.stringify(usageSummary));
+const cacheHitSummary = usageReportModule.summarizeUsageFacts([
+    { seq: 1, type: "request_checkpoint", version: 2, mode: "compact", systemHash: "sha256:" + "a".repeat(64), toolNames: ["read_file"], messageCount: 2, historyHash: "sha256:" + "b".repeat(64) },
+    { seq: 2, type: "usage", usage: { inputTokens: 1000, outputTokens: 100, cachedInputTokens: 700, costUsd: 0.01 } },
+    { seq: 3, type: "request_checkpoint", version: 2, mode: "compact", systemHash: "sha256:" + "a".repeat(64), toolNames: ["read_file"], messageCount: 3, historyHash: "sha256:" + "d".repeat(64) },
+    { seq: 4, type: "usage", usage: { inputTokens: 1000, outputTokens: 50, cachedInputTokens: 600, costUsd: 0.02 } },
+]);
+ok("55-D03 cache hit summary does not double-count cached input or flag a miss",
+    cacheHitSummary.cacheHitRate === 0.65 && cacheHitSummary.cacheMissReason === undefined &&
+        cacheHitSummary.costUsd === 0.03 && cacheHitSummary.costUnknownRequests === 0,
+    JSON.stringify(cacheHitSummary));
 
 let retry400Requests = 0;
 const retry400Server = createServer((req, res) => {
@@ -3872,6 +4037,249 @@ ok("B25 raw output hint exposes rawRef and read_file can read it back",
         b25ReadBack?.ok === true && String(b25ReadBack.output).includes("[raw "),
     JSON.stringify({ rawRef: b25Event?.rawRef, hint: String(b25Event?.output ?? "").slice(-240), readBack: b25ReadBack, foreign: b25Foreign }));
 ok("B25 read_file raw path rejects other session files", b25Foreign.ok === false && b25Foreign.code === "NOT_FOUND", JSON.stringify(b25Foreign));
+
+const contextBudget = await load("agent/context-budget.js");
+const defaultBudget = contextBudget.contextBudgetConfigFromEnv();
+ok("55-A01 context budget defaults are 50K tokens with 5+5 line preview",
+    defaultBudget.toolResultTokenLimit === 50_000 && defaultBudget.previewHeadLines === 5 &&
+        defaultBudget.previewTailLines === 5 && defaultBudget.previewLineChars === 1_000 &&
+        contextBudget.estimateToolResultTokens("x".repeat(140_000), { providerId: "mock", model: "mock" }) === 56_000 &&
+        contextBudget.shouldEvictToolResult("x".repeat(140_000), defaultBudget, { providerId: "mock", model: "mock" }) === true &&
+        contextBudget.shouldEvictToolResult("short", defaultBudget, { providerId: "mock", model: "mock" }) === false,
+    JSON.stringify({ defaultBudget, tokens: contextBudget.estimateToolResultTokens("x".repeat(140_000), { providerId: "mock", model: "mock" }) }));
+const previousBudgetLimit = process.env.FASTCODE_TOOL_RESULT_TOKEN_LIMIT;
+const previousBudgetLines = process.env.FASTCODE_TOOL_RESULT_PREVIEW_LINES;
+const previousBudgetChars = process.env.FASTCODE_TOOL_RESULT_PREVIEW_LINE_CHARS;
+process.env.FASTCODE_TOOL_RESULT_TOKEN_LIMIT = "123";
+process.env.FASTCODE_TOOL_RESULT_PREVIEW_LINES = "2";
+process.env.FASTCODE_TOOL_RESULT_PREVIEW_LINE_CHARS = "10";
+const tunedBudget = contextBudget.contextBudgetConfigFromEnv();
+delete process.env.FASTCODE_TOOL_RESULT_TOKEN_LIMIT;
+delete process.env.FASTCODE_TOOL_RESULT_PREVIEW_LINES;
+delete process.env.FASTCODE_TOOL_RESULT_PREVIEW_LINE_CHARS;
+process.env.FASTCODE_TOOL_RESULT_TOKEN_LIMIT = "not-a-number";
+process.env.FASTCODE_TOOL_RESULT_PREVIEW_LINES = "-3";
+process.env.FASTCODE_TOOL_RESULT_PREVIEW_LINE_CHARS = "0";
+const invalidBudget = contextBudget.contextBudgetConfigFromEnv();
+if (previousBudgetLimit === undefined) delete process.env.FASTCODE_TOOL_RESULT_TOKEN_LIMIT; else process.env.FASTCODE_TOOL_RESULT_TOKEN_LIMIT = previousBudgetLimit;
+if (previousBudgetLines === undefined) delete process.env.FASTCODE_TOOL_RESULT_PREVIEW_LINES; else process.env.FASTCODE_TOOL_RESULT_PREVIEW_LINES = previousBudgetLines;
+if (previousBudgetChars === undefined) delete process.env.FASTCODE_TOOL_RESULT_PREVIEW_LINE_CHARS; else process.env.FASTCODE_TOOL_RESULT_PREVIEW_LINE_CHARS = previousBudgetChars;
+const previewSource = Array.from({ length: 20 }, (_, index) => `line-${index}-` + "x".repeat(1_200)).join(LF);
+const toolPreview = contextBudget.buildToolResultPreview(previewSource, {
+    toolResultTokenLimit: 50_000, previewHeadLines: 5, previewTailLines: 5, previewLineChars: 1_000,
+});
+ok("55-A02 tool preview keeps head/tail and clips oversized lines",
+    toolPreview.includes("line-0-") && toolPreview.includes("line-19-") &&
+        toolPreview.includes("10 lines /") && toolPreview.includes("chars omitted from long lines") &&
+        !toolPreview.includes("line-10-") && toolPreview.length < 16_000,
+    JSON.stringify({ length: toolPreview.length, preview: toolPreview.slice(0, 180) }));
+ok("55-A03 context budget env overrides and invalid values fall back",
+    tunedBudget.toolResultTokenLimit === 123 && tunedBudget.previewHeadLines === 2 &&
+        tunedBudget.previewTailLines === 2 && tunedBudget.previewLineChars === 10 &&
+        invalidBudget.toolResultTokenLimit === 50_000 && invalidBudget.previewHeadLines === 5 &&
+        invalidBudget.previewLineChars === 1_000,
+    JSON.stringify({ tunedBudget, invalidBudget }));
+
+writeFileSync(join(stage0, "big-offload.txt"),
+    Array.from({ length: 1_400 }, (_, index) => `LINE-${String(index).padStart(4, "0")}-` + "a".repeat(88)).join(LF), "utf8");
+const offloadLog = slog.createSessionLog({ providerId: "mock", model: "mock", cwd: stage0 });
+const offloadRun = await collect(runner.runAgent({
+    provider: scriptedProvider([
+        { text: '<fastcode_tool>{"tool":"read_file","path":"big-offload.txt"}</fastcode_tool>' },
+        { text: "done" },
+    ]),
+    model: "mock",
+    prompt: "read big",
+    maxTurns: 3,
+    cwd: stage0,
+    sessionFile: offloadLog.file,
+    saveRawOutput: (content, dropped, offloadOptions) => rawOutput.saveRawOutput(offloadLog.file, offloadLog.nextSeq(), content, dropped, offloadOptions),
+}));
+const offloadEvent = offloadRun.find((event) => event.type === "tool_result" && event.call.tool === "read_file");
+const offloadDone = offloadRun.find((event) => event.type === "done");
+offloadLog.close();
+ok("55-A02 50K-token tool output is replaced by head/tail preview plus rawRef",
+    Boolean(offloadEvent?.rawRef) && offloadEvent.output.includes(`rawRef=${offloadEvent.rawRef}`) &&
+        offloadEvent.output.includes("lines /") && offloadEvent.output.includes("LINE-0000-") &&
+        offloadEvent.output.includes("LINE-1399-") && !offloadEvent.output.includes("LINE-0700-") &&
+        offloadEvent.output.length < 16_000 &&
+        rawOutput.verifyRawOutputArtifact(offloadLog.file, offloadEvent.rawRef).ok === true &&
+        Array.isArray(offloadDone?.history) &&
+        offloadDone.history.some((message) => String(message.content ?? "").includes(offloadEvent.rawRef)) &&
+        offloadDone.history.every((message) => String(message.content ?? "").length < 16_000),
+    JSON.stringify({
+        rawRef: offloadEvent?.rawRef,
+        outputChars: offloadEvent?.output?.length,
+        hasMiddle: String(offloadEvent?.output ?? "").includes("LINE-0700-"),
+        historyChars: JSON.stringify(offloadDone?.history ?? []).length,
+    }));
+
+const checkpointCodec = await load("session/request-checkpoint.js");
+const checkpointRequest = {
+    turn: 1,
+    providerId: "mock",
+    model: "mock",
+    system: "secret sk-" + "a".repeat(32),
+    messages: [
+        { role: "user", content: "hello" },
+        { role: "assistant", content: "world" },
+    ],
+    toolNames: ["read_file"],
+};
+const previousCheckpointMode = process.env.FASTCODE_REQUEST_CHECKPOINT_MODE;
+delete process.env.FASTCODE_REQUEST_CHECKPOINT_MODE;
+const compactEntry = checkpointCodec.buildRequestCheckpointEntry(checkpointRequest, { fromFactSeq: 1, toFactSeq: 2, deltaFromCheckpointSeq: null });
+process.env.FASTCODE_REQUEST_CHECKPOINT_MODE = "full";
+const fullEntry = checkpointCodec.buildRequestCheckpointEntry(checkpointRequest, { fromFactSeq: 1, toFactSeq: 2, deltaFromCheckpointSeq: null });
+if (previousCheckpointMode === undefined) delete process.env.FASTCODE_REQUEST_CHECKPOINT_MODE; else process.env.FASTCODE_REQUEST_CHECKPOINT_MODE = previousCheckpointMode;
+const legacyCheckpoint = { type: "request_checkpoint", turn: 1, messages: [{ role: "user", content: "legacy" }], toolNames: [] };
+ok("55-B01 request_checkpoint v2 builds compact/full entries and recognizes legacy JSONL",
+    compactEntry.version === 2 && compactEntry.mode === "compact" && compactEntry.messages === undefined &&
+        compactEntry.system === undefined && /^sha256:[0-9a-f]{64}$/.test(compactEntry.historyHash) &&
+        compactEntry.messageCount === 2 && compactEntry.fromFactSeq === 1 && compactEntry.toFactSeq === 2 &&
+        fullEntry.version === 2 && fullEntry.mode === "full" && fullEntry.messages.length === 2 &&
+        fullEntry.system.includes("[REDACTED]") && !JSON.stringify(fullEntry).includes("sk-" + "a".repeat(32)) &&
+        JSON.stringify(compactEntry).length < JSON.stringify(fullEntry).length &&
+        checkpointCodec.requestCheckpointModeOf(legacyCheckpoint) === "legacy-full",
+    JSON.stringify({ compactEntry, fullEntry, legacyMode: checkpointCodec.requestCheckpointModeOf(legacyCheckpoint) }));
+
+delete process.env.FASTCODE_REQUEST_CHECKPOINT_MODE;
+const checkpointLog = slog.createSessionLog({ providerId: "mock", model: "mock", cwd: stage0 });
+const firstCheckpoint = checkpointCodec.appendRequestCheckpoint(checkpointLog, checkpointRequest);
+checkpointLog.append({ type: "assistant_raw", content: "next" });
+const secondCheckpoint = checkpointCodec.appendRequestCheckpoint(checkpointLog, {
+    ...checkpointRequest,
+    turn: 2,
+    messages: [...checkpointRequest.messages, { role: "assistant", content: "next" }, { role: "user", content: "again" }],
+});
+checkpointLog.close();
+const checkpointFacts = slog.readSession(checkpointLog.file).filter((fact) => fact?.type === "request_checkpoint");
+ok("55-B01 compact request_checkpoint append tracks fact ranges without storing messages",
+    firstCheckpoint.ok && secondCheckpoint.ok && checkpointFacts.length === 2 &&
+        checkpointFacts.every((fact) => fact.version === 2 && fact.mode === "compact" && fact.messages === undefined) &&
+        checkpointFacts[0].fromFactSeq === 1 && checkpointFacts[1].fromFactSeq > checkpointFacts[0].toFactSeq &&
+        checkpointFacts[1].deltaFromCheckpointSeq === firstCheckpoint.seq &&
+        checkpointLog.degraded() === false,
+    JSON.stringify({ first: firstCheckpoint.entry, second: secondCheckpoint.entry, facts: checkpointFacts }));
+if (previousCheckpointMode !== undefined) process.env.FASTCODE_REQUEST_CHECKPOINT_MODE = previousCheckpointMode;
+
+const retentionRoot = join(stage0, "raw-retention");
+const oldRawDir = join(retentionRoot, "outputs", "old-session");
+const newRawDir = join(retentionRoot, "outputs", "new-session");
+mkdirSync(oldRawDir, { recursive: true });
+mkdirSync(newRawDir, { recursive: true });
+const oldRawTxt = join(oldRawDir, "1.txt");
+const oldRawJson = join(oldRawDir, "1.json");
+const newRawTxt = join(newRawDir, "2.txt");
+writeFileSync(oldRawTxt, "old", "utf8");
+writeFileSync(oldRawJson, "{}", "utf8");
+writeFileSync(newRawTxt, "new", "utf8");
+const oldTime = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
+utimesSync(oldRawTxt, oldTime, oldTime);
+utimesSync(oldRawJson, oldTime, oldTime);
+const cleanupResult = rawOutput.cleanupExpiredRawOutputs(retentionRoot, { maxAgeDays: 30 });
+ok("55-A04 expired raw artifacts are pruned without touching fresh files",
+    rawOutput.rawOutputRetentionDays() === 30 && cleanupResult.removed === 2 && cleanupResult.sessionDirsPruned === 1 &&
+        !existsSync(oldRawTxt) && !existsSync(oldRawJson) && !existsSync(oldRawDir) && existsSync(newRawTxt),
+    JSON.stringify({ cleanupResult, oldExists: existsSync(oldRawTxt), newExists: existsSync(newRawTxt), oldDirExists: existsSync(oldRawDir) }));
+const oldKeepDir = join(retentionRoot, "outputs", "keep-session");
+mkdirSync(oldKeepDir, { recursive: true });
+const oldKeepFile = join(oldKeepDir, "3.txt");
+writeFileSync(oldKeepFile, "keep", "utf8");
+utimesSync(oldKeepFile, oldTime, oldTime);
+const disabledCleanup = rawOutput.cleanupExpiredRawOutputs(retentionRoot, { maxAgeDays: 0 });
+ok("55-A04 retention days 0 disables raw artifact cleanup",
+    disabledCleanup.removed === 0 && existsSync(oldKeepFile),
+    JSON.stringify({ disabledCleanup, exists: existsSync(oldKeepFile) }));
+const referencedRawDir = join(retentionRoot, "outputs", "reference-session");
+mkdirSync(referencedRawDir, { recursive: true });
+const referencedRawFile = join(referencedRawDir, "1.txt");
+const referencedSessionFile = join(retentionRoot, "reference-session.jsonl");
+writeFileSync(referencedRawFile, "referenced", "utf8");
+writeFileSync(referencedSessionFile, JSON.stringify({ type: "tool_result", collection: { rawRef: "outputs/reference-session/1.txt" } }) + "\n", "utf8");
+utimesSync(referencedRawFile, oldTime, oldTime);
+utimesSync(referencedSessionFile, oldTime, oldTime);
+const referencedCleanup = rawOutput.cleanupExpiredRawOutputs(retentionRoot, { maxAgeDays: 30 });
+ok("55-A04 referenced raw artifacts are protected until the owning session log no longer references them",
+    referencedCleanup.protectedReferenced === 1 && existsSync(referencedRawFile),
+    JSON.stringify({ referencedCleanup, exists: existsSync(referencedRawFile) }));
+writeFileSync(referencedSessionFile, "{}\n", "utf8");
+utimesSync(referencedSessionFile, oldTime, oldTime);
+const unreferencedCleanup = rawOutput.cleanupExpiredRawOutputs(retentionRoot, { maxAgeDays: 30 });
+ok("55-A04 unreferenced old raw artifacts are removed after reference disappears",
+    unreferencedCleanup.removed === 1 && !existsSync(referencedRawFile),
+    JSON.stringify({ unreferencedCleanup, exists: existsSync(referencedRawFile) }));
+
+const previousWarnBytes = process.env.FASTCODE_SESSION_ENTRY_WARN_BYTES;
+process.env.FASTCODE_SESSION_ENTRY_WARN_BYTES = "200";
+const warningLog = slog.createSessionLog({ providerId: "mock", model: "mock", cwd: stage0 });
+const warningSeq = warningLog.append({ type: "large_test", payload: "w".repeat(400) });
+const warningCount = warningLog.largeEntryWarnings();
+warningLog.close();
+if (previousWarnBytes === undefined) delete process.env.FASTCODE_SESSION_ENTRY_WARN_BYTES; else process.env.FASTCODE_SESSION_ENTRY_WARN_BYTES = previousWarnBytes;
+ok("55-B02 large session entries emit a soft-limit warning without truncation",
+    warningSeq > 0 && warningCount === 1 && warningLog.degraded() === false &&
+        readFileSync(warningLog.file, "utf8").includes("w".repeat(400)),
+    JSON.stringify({ warningSeq, warningCount, degraded: warningLog.degraded() }));
+const logWarningModule = await load("session/log.js");
+const savedWarnEnv = process.env.FASTCODE_SESSION_ENTRY_WARN_BYTES;
+delete process.env.FASTCODE_SESSION_ENTRY_WARN_BYTES;
+const defaultWarnLimit = logWarningModule.sessionEntryWarnBytes();
+process.env.FASTCODE_SESSION_ENTRY_WARN_BYTES = "-5";
+const invalidWarnLimit = logWarningModule.sessionEntryWarnBytes();
+if (savedWarnEnv === undefined) delete process.env.FASTCODE_SESSION_ENTRY_WARN_BYTES; else process.env.FASTCODE_SESSION_ENTRY_WARN_BYTES = savedWarnEnv;
+ok("55-B02 session entry warning limit is configurable and invalid values fall back",
+    typeof logWarningModule.sessionEntryWarnBytes === "function" && defaultWarnLimit === 1_000_000 &&
+        invalidWarnLimit === 1_000_000,
+    JSON.stringify({ defaultWarnLimit, invalidWarnLimit }));
+
+const preCompactionModule = await load("agent/compaction.js");
+let preCompactionInfo;
+const preCompactionRun = await collect(runner.runAgent({
+    provider: scriptedProvider([{ text: "ok" }]),
+    model: "mock",
+    prompt: "go",
+    maxTurns: 1,
+    cwd: stage0,
+    messages: [{ role: "user", content: "older request" }, { role: "assistant", content: "older answer" }],
+    compaction: { ...preCompactionModule.DEFAULT_COMPACTION_CONFIG, localThresholdRatio: 0.0001 },
+    beforeCompaction: (info) => {
+        preCompactionInfo = info;
+    },
+}));
+ok("55-B04 beforeCompaction exposes a lightweight emergency checkpoint before replacement",
+    Boolean(preCompactionInfo) && preCompactionInfo.turn === 1 && preCompactionInfo.providerId === "mock" &&
+        preCompactionInfo.model === "mock" && preCompactionInfo.cwd === stage0 &&
+        preCompactionInfo.messageCount >= 2 && preCompactionInfo.lastUserRequest === "go" &&
+        Array.isArray(preCompactionInfo.activeFiles) &&
+        preCompactionRun.some((event) => event.type === "done"),
+    JSON.stringify({ preCompactionInfo, events: preCompactionRun.map((event) => event.type) }));
+
+const ledgerModule = await load("session/context-ledger.js");
+const ledgerFacts = [
+    { seq: 1, type: "session_start" },
+    { seq: 2, type: "user", content: "first goal" },
+    { seq: 3, type: "plan", goal: "ship", items: [
+        { text: "done item", status: "done" },
+        { text: "active item", status: "in_progress" },
+        { text: "pending item", status: "pending" },
+    ] },
+    { seq: 4, type: "user", content: "second goal sk-" + "a".repeat(32) },
+];
+const derivedLedger = ledgerModule.deriveContextLedger(ledgerFacts);
+const idempotentLedger = ledgerModule.applyContextLedger(ledgerFacts, derivedLedger);
+const advancedLedger = ledgerModule.applyContextLedger([...ledgerFacts, { seq: 5, type: "user", content: "third goal" }], idempotentLedger);
+ok("55-B05 context ledger folds facts incrementally with coveredSeq and redaction",
+    derivedLedger.version === 1 && derivedLedger.coveredSeq === 4 &&
+        derivedLedger.goals.includes("first goal") && derivedLedger.goals.some((goal) => goal.includes("[REDACTED]")) &&
+        !derivedLedger.goals.some((goal) => goal.includes("sk-" + "a".repeat(32))) &&
+        JSON.stringify(derivedLedger.done) === JSON.stringify(["done item"]) &&
+        JSON.stringify(derivedLedger.pending) === JSON.stringify(["active item", "pending item"]) &&
+        derivedLedger.current === "active item" &&
+        idempotentLedger.coveredSeq === 4 && idempotentLedger.goals.length === derivedLedger.goals.length &&
+        advancedLedger.coveredSeq === 5 && advancedLedger.goals.includes("third goal") && advancedLedger.current === "third goal",
+    JSON.stringify({ derivedLedger, idempotentGoalCount: idempotentLedger.goals.length, advancedLedger }));
+
 const sensitive = await load("agent/policy/sensitive.js");
 const sensitiveHits = sensitive.detect("OPENAI=sk-" + "a".repeat(32) + "\nAuthorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signature\nPASSWORD=hunter2\npostgres://user:pass@host/db");
 ok("P4 sensitive detection covers keys, assignments and connection strings",
@@ -4185,6 +4593,37 @@ ok("REQ-YQ-35 checkpoint schema version/quota/path constraints fail closed",
         oversizedCheckpoint.errors.some((error) => /schemaVersion/.test(error)) &&
         oversizedCheckpoint.errors.some((error) => /too many activeFiles/.test(error)),
     JSON.stringify(oversizedCheckpoint));
+const validRequestCheckpointFacts = [
+    { seq: 1, type: "session_start", cwd: stage0, providerId: "deepseek", model: "deepseek-v4-pro" },
+    { seq: 2, type: "user", content: "hi" },
+    { seq: 3, type: "request_checkpoint", version: 2, mode: "compact", turn: 1, providerId: "deepseek", model: "deepseek-v4-pro", systemHash: "sha256:" + "a".repeat(64), historyHash: "sha256:" + "b".repeat(64), messageCount: 1, toolNames: [], fromFactSeq: 1, toFactSeq: 2, deltaFromCheckpointSeq: null },
+];
+const validRequestCheckpoint = recoveryValidationModule.validateRecoveryFacts(validRequestCheckpointFacts, stage0);
+const invalidRequestCheckpoint = recoveryValidationModule.validateRecoveryFacts([
+    { seq: 1, type: "session_start", cwd: stage0 },
+    { seq: 2, type: "user", content: "hi" },
+    { seq: 3, type: "request_checkpoint", version: 2, mode: "compact", turn: 1, providerId: "mock", model: "mock", systemHash: "bad", historyHash: "bad", messageCount: -1, toolNames: "bad", fromFactSeq: 9, toFactSeq: 2, deltaFromCheckpointSeq: 99 },
+], stage0);
+ok("55-B03 recovery validation checks compact request_checkpoint hashes/fact range/delta",
+    validRequestCheckpoint.ok === true && validRequestCheckpoint.requestCheckpointCount === 1 &&
+        invalidRequestCheckpoint.ok === false && invalidRequestCheckpoint.requestCheckpointCount === 1 &&
+        invalidRequestCheckpoint.errors.some((error) => /invalid historyHash/.test(error)) &&
+        invalidRequestCheckpoint.errors.some((error) => /invalid fact range/.test(error)) &&
+        invalidRequestCheckpoint.errors.some((error) => /missing delta checkpoint/.test(error)),
+    JSON.stringify({ validRequestCheckpoint, invalidRequestCheckpoint }));
+
+const b03CursorLog = slog.createSessionLog({ providerId: "deepseek", model: "deepseek-v4-pro", cwd: stage0 });
+b03CursorLog.append({ type: "user", content: "hi" });
+b03CursorLog.append({ type: "compacted", source: "server", keepMessages: 2, firstKeptSeq: 4, droppedFromSeq: 2, droppedToSeq: 3, recovery: "overflow" });
+b03CursorLog.close();
+const b03CursorResume = projectionModule.resumeSession(b03CursorLog.file, stage0);
+ok("55-B03 recovery decision includes summary cursor metadata",
+    b03CursorResume.decision.summaryCursor?.keepMessages === 2 &&
+        b03CursorResume.decision.summaryCursor?.firstKeptSeq === 4 &&
+        b03CursorResume.decision.summaryCursor?.droppedFromSeq === 2 &&
+        b03CursorResume.decision.summaryCursor?.droppedToSeq === 3 &&
+        b03CursorResume.decision.summaryCursor?.recovery === "overflow",
+    JSON.stringify(b03CursorResume.decision.summaryCursor));
 const revertFacts = [
     { seq: 1, type: "session_start", cwd: stage0, providerId: "deepseek", model: "deepseek-v4-pro" },
     { seq: 2, type: "user", content: "one" },
@@ -4409,6 +4848,50 @@ const compactList = compactListModule.compactCommand.run({ args: ["list"], state
 ok("P9 /compact list reads compacted facts",
     typeof compactList.message === "string" && compactList.message.includes("Compacted facts"),
     String(compactList.message).slice(0, 200));
+const compactStatusModule = await load("commands/compact.js");
+const compactStatus = compactStatusModule.compactCommand.run({
+    args: ["status"],
+    state: { history: [], providerId: "deepseek", model: "deepseek-v4-pro" },
+    actions: {},
+});
+ok("55-E02 /compact status reports threshold/checkpoint/L1 state",
+    typeof compactStatus.message === "string" && /Compaction: on/.test(compactStatus.message) &&
+        /Threshold:/.test(compactStatus.message) && /reserve \d+ tok/.test(compactStatus.message) &&
+        /Request checkpoint:/.test(compactStatus.message) && /L1 cleanup:/.test(compactStatus.message) &&
+        /Latest compacted:/.test(compactStatus.message),
+    String(compactStatus.message).slice(0, 400));
+const autocompactModule = await load("commands/autocompact.js");
+let autocompactToggle;
+const autocompactOff = autocompactModule.autocompactCommand.run({
+    args: ["off"],
+    state: { compactionEnabled: true },
+    actions: { setCompactionEnabled: (value) => { autocompactToggle = value; } },
+});
+const autocompactStatus = autocompactModule.autocompactCommand.run({
+    args: ["status"],
+    state: { compactionEnabled: false },
+    actions: {},
+});
+ok("55-E02 /autocompact toggles and reports automatic compaction state",
+    autocompactOff.message.includes("disabled") && autocompactToggle === false &&
+        /Automatic compaction: off/.test(autocompactStatus.message),
+    JSON.stringify({ off: autocompactOff, toggle: autocompactToggle, status: autocompactStatus }));
+const statusCommandModule = await load("commands/status.js");
+const statusOutput = statusCommandModule.statusCommand.run({
+    state: {
+        providerId: "deepseek",
+        model: "deepseek-v4-pro",
+        agentMode: true,
+        compactionEnabled: true,
+        history: [{ role: "user", content: "hi" }],
+    },
+});
+ok("55-E02 /status combines runtime/context/compaction/cache status",
+    typeof statusOutput.message === "string" && /Provider: deepseek/.test(statusOutput.message) &&
+        /Automatic compaction:/.test(statusOutput.message) && /Context:/.test(statusOutput.message) &&
+        /Compaction threshold:/.test(statusOutput.message) && /Request checkpoint:/.test(statusOutput.message) &&
+        /L1 cleanup:/.test(statusOutput.message),
+    String(statusOutput.message).slice(0, 500));
 ok("P7 stale summary keeps only the latest ref",
     p7Stale.includes(p7Old) && !p7Stale.includes(p7New) && !existsSync(p7Old) && existsSync(p7New),
     JSON.stringify(p7Stale));
@@ -4663,6 +5146,313 @@ ok("server-aware compaction skips the local summary", serverCompacted.compacted 
     !serverCompacted.summary && !serverCompacted.summaryFile, JSON.stringify(serverCompacted));
 const clamped = compactionModule.localThresholdTokens({ ...compactionModule.DEFAULT_COMPACTION_CONFIG, serverCompactionAware: true, serverCompactThreshold: 100000 }, 200000);
 ok("local threshold sits 8K above the server threshold", clamped >= 108192, String(clamped));
+const reserveThreshold = compactionModule.localThresholdTokens({ ...compactionModule.DEFAULT_COMPACTION_CONFIG, reserveTokens: 16_384 }, 32_768);
+const ratioThreshold = compactionModule.localThresholdTokens({ ...compactionModule.DEFAULT_COMPACTION_CONFIG, reserveTokens: 0 }, 128_000);
+const savedReserveEnv = process.env.FASTCODE_COMPACTION_RESERVE_TOKENS;
+const savedMinReclaimEnv = process.env.FASTCODE_COMPACTION_MIN_RECLAIM_TOKENS;
+process.env.FASTCODE_COMPACTION_RESERVE_TOKENS = "4096";
+process.env.FASTCODE_COMPACTION_MIN_RECLAIM_TOKENS = "123";
+const tunedCompaction = compactionModule.compactionConfigFromEnv();
+if (savedReserveEnv === undefined) delete process.env.FASTCODE_COMPACTION_RESERVE_TOKENS; else process.env.FASTCODE_COMPACTION_RESERVE_TOKENS = savedReserveEnv;
+if (savedMinReclaimEnv === undefined) delete process.env.FASTCODE_COMPACTION_MIN_RECLAIM_TOKENS; else process.env.FASTCODE_COMPACTION_MIN_RECLAIM_TOKENS = savedMinReclaimEnv;
+ok("55-C01 compaction threshold honors reserve tokens and env overrides",
+    reserveThreshold === 16_384 && ratioThreshold === 89_600 &&
+        tunedCompaction.reserveTokens === 4_096 && tunedCompaction.minReclaimTokens === 123,
+    JSON.stringify({ reserveThreshold, ratioThreshold, tunedCompaction }));
+
+const pairHistory = [
+    { seq: 1, role: "user", content: "head request" },
+    { seq: 2, role: "assistant", content: "old answer" },
+    { seq: 3, role: "user", content: "middle request" },
+    { seq: 4, role: "assistant", content: "calling tool", toolCalls: [{ id: "pair1", name: "read_file", arguments: "{}" }] },
+    { seq: 5, role: "tool", toolCallId: "pair1", content: "PAIR-RESULT" },
+    { seq: 6, role: "user", content: "latest request" },
+];
+const pairCompacted = compactionModule.compactMessages(pairHistory, {
+    ...compactionModule.DEFAULT_COMPACTION_CONFIG,
+    keepTurns: 1,
+    localThresholdRatio: 0.0001,
+}, { contextWindow: 32_768, providerId: "deepseek", model: "deepseek-v4-pro" });
+const pairCompactedAssistant = pairCompacted.messages.find((message) => message.role === "assistant" && Array.isArray(message.toolCalls));
+const pairCompactedTool = pairCompacted.messages.find((message) => message.role === "tool" && message.toolCallId === "pair1");
+ok("55-C02 compaction keeps complete tool pairs, latest user request, and firstKeptSeq cursor",
+    pairCompacted.compacted === true && Boolean(pairCompactedAssistant) && Boolean(pairCompactedTool) &&
+        pairCompacted.messages.some((message) => message.role === "user" && message.content === "latest request") &&
+        pairCompacted.firstKeptSeq === 4 && pairCompacted.droppedFromSeq === 2 && pairCompacted.droppedToSeq === 3,
+    JSON.stringify({ compacted: pairCompacted.compacted, firstKeptSeq: pairCompacted.firstKeptSeq, droppedFromSeq: pairCompacted.droppedFromSeq, droppedToSeq: pairCompacted.droppedToSeq, roles: pairCompacted.messages.map((message) => message.role) }));
+const minReclaimRejected = compactionModule.compactMessages(shortHistory, {
+    ...compactionModule.DEFAULT_COMPACTION_CONFIG,
+    localThresholdRatio: 0.0001,
+    minReclaimTokens: 1_000_000,
+}, { contextWindow: 32_768, providerId: "deepseek", model: "deepseek-v4-pro" });
+ok("55-C02 minReclaimTokens rejects replacements that do not reclaim enough",
+    minReclaimRejected.compacted === false && minReclaimRejected.messages === shortHistory && !minReclaimRejected.summaryFile &&
+        minReclaimRejected.skipReason === "min_reclaim_not_met",
+    JSON.stringify({ compacted: minReclaimRejected.compacted, summaryFile: minReclaimRejected.summaryFile, skipReason: minReclaimRejected.skipReason }));
+const planPreserveHistory = [
+    { seq: 1, role: "user", content: "head request" },
+    { seq: 2, role: "assistant", content: "old answer" },
+    { seq: 3, role: "system", content: "[plan]\nGoal: ship it\n1. [~] test" },
+    { seq: 4, role: "user", content: "middle follow-up" },
+    { seq: 5, role: "assistant", content: "recent answer" },
+    { seq: 6, role: "user", content: "latest request" },
+];
+const planPreserveCompacted = compactionModule.compactMessages(planPreserveHistory, {
+    ...compactionModule.DEFAULT_COMPACTION_CONFIG,
+    keepTurns: 1,
+    localThresholdRatio: 0.0001,
+}, { contextWindow: 32_768, providerId: "deepseek", model: "deepseek-v4-pro", activeFiles: [join(stage0, "active-a.ts")] });
+const preservedPlanMessage = planPreserveCompacted.messages.find((message) => message.role === "system" && message.content.startsWith("[plan]"));
+ok("55-C08 compaction preserves current plan marker and active files in the summary marker",
+    planPreserveCompacted.compacted === true && preservedPlanMessage?.content.includes("Goal: ship it") &&
+        planPreserveCompacted.messages.some((message) => message.role === "system" &&
+            message.content.includes(`Active files: ${join(stage0, "active-a.ts")}.`)),
+    JSON.stringify({ roles: planPreserveCompacted.messages.map((message) => message.role), preserved: preservedPlanMessage }));
+const attachmentPreserveHistory = [
+    { seq: 1, role: "user", content: "head request" },
+    { seq: 2, role: "assistant", content: "old answer" },
+    { seq: 3, role: "user", content: "see attached", attachments: [{ path: join(stage0, "attached.ts"), mediaType: "text/plain" }] },
+    { seq: 4, role: "assistant", content: "recent answer" },
+    { seq: 5, role: "user", content: "latest request" },
+];
+const attachmentPreserveCompacted = compactionModule.compactMessages(attachmentPreserveHistory, {
+    ...compactionModule.DEFAULT_COMPACTION_CONFIG,
+    keepTurns: 1,
+    localThresholdRatio: 0.0001,
+}, { contextWindow: 32_768, providerId: "deepseek", model: "deepseek-v4-pro" });
+ok("55-C08 compaction carries middle-message attachment references into the summary marker",
+    attachmentPreserveCompacted.compacted === true &&
+        attachmentPreserveCompacted.messages.some((message) => message.role === "system" &&
+            message.content.includes(`Attachments: ${join(stage0, "attached.ts")}.`)),
+    JSON.stringify({ roles: attachmentPreserveCompacted.messages.map((message) => message.role), marker: attachmentPreserveCompacted.messages.find((message) => message.role === "system")?.content?.slice(0, 300) }));
+const skipDisabled = compactionModule.compactMessages(shortHistory, { ...compactionModule.DEFAULT_COMPACTION_CONFIG, enabled: false }, { contextWindow: 32_768, providerId: "deepseek", model: "deepseek-v4-pro" });
+const skipBelow = compactionModule.compactMessages([{ role: "user", content: "hi" }], compactionModule.DEFAULT_COMPACTION_CONFIG, { contextWindow: 32_768, providerId: "deepseek", model: "deepseek-v4-pro" });
+const skipRange = compactionModule.compactMessages([{ role: "user", content: "hi" }, { role: "assistant", content: "ok" }], { ...compactionModule.DEFAULT_COMPACTION_CONFIG, localThresholdRatio: 0.0001 }, { contextWindow: 32_768, providerId: "deepseek", model: "deepseek-v4-pro" });
+ok("55-C07 compaction skip reasons distinguish disabled/below-threshold/no-safe-range",
+    skipDisabled.skipReason === "disabled" && skipBelow.skipReason === "below_threshold" &&
+        skipRange.skipReason === "no_safe_range",
+    JSON.stringify({ disabled: skipDisabled.skipReason, below: skipBelow.skipReason, range: skipRange.skipReason }));
+const savedFailureLimit = process.env.FASTCODE_COMPACTION_FAILURE_LIMIT;
+process.env.FASTCODE_COMPACTION_FAILURE_LIMIT = "2";
+const breakerConfig = compactionModule.compactionConfigFromEnv();
+if (savedFailureLimit === undefined) delete process.env.FASTCODE_COMPACTION_FAILURE_LIMIT; else process.env.FASTCODE_COMPACTION_FAILURE_LIMIT = savedFailureLimit;
+ok("55-C07 compaction failure breaker limit is configurable",
+    breakerConfig.maxConsecutiveCompactionFailures === 2 && compactionModule.DEFAULT_COMPACTION_CONFIG.maxConsecutiveCompactionFailures === 3,
+    JSON.stringify({ limit: breakerConfig.maxConsecutiveCompactionFailures }));
+const breakerRun = await collect(runner.runAgent({
+    provider: scriptedProvider([
+        { text: '<fastcode_tool>{"tool":"pwd"}</fastcode_tool>' },
+        { text: "done" },
+    ]),
+    model: "mock",
+    prompt: "go",
+    maxTurns: 3,
+    cwd: stage0,
+    compaction: { ...compactionModule.DEFAULT_COMPACTION_CONFIG, localThresholdRatio: 0.0001, minReclaimTokens: 1_000_000, maxConsecutiveCompactionFailures: 1 },
+}));
+ok("55-C07 repeated compaction failure opens the runner breaker and emits a notice",
+    breakerRun.some((event) => event.type === "notice" && /Compaction breaker opened/.test(event.text)) &&
+        breakerRun.some((event) => event.type === "done"),
+    JSON.stringify({ notices: breakerRun.filter((event) => event.type === "notice").map((event) => event.text), events: breakerRun.map((event) => event.type) }));
+const modelSummaryProvider = scriptedProvider([
+    { text: "# Model Summary\n- kept model goal" },
+    { text: "done" },
+]);
+let modelSummaryCalls = 0;
+const originalModelSummaryStream = modelSummaryProvider.stream;
+modelSummaryProvider.stream = (req, key) => {
+    modelSummaryCalls += 1;
+    return originalModelSummaryStream(req, key);
+};
+const modelSummaryRun = await collect(runner.runAgent({
+    provider: modelSummaryProvider,
+    model: "mock",
+    prompt: "go",
+    maxTurns: 2,
+    cwd: stage0,
+    messages: [
+        { role: "user", content: "old user" },
+        { role: "assistant", content: "old answer" },
+        { role: "user", content: "middle request" },
+    ],
+    compaction: { ...compactionModule.DEFAULT_COMPACTION_CONFIG, localThresholdRatio: 0.0001, modelSummaryEnabled: true },
+}));
+ok("55-D04 opt-in model summary is used for compaction and written to summary file",
+    modelSummaryCalls === 2 && (() => {
+        const event = modelSummaryRun.find((entry) => entry.type === "compaction");
+        const text = event?.summaryFile && existsSync(event.summaryFile) ? readFileSync(event.summaryFile, "utf8") : "";
+        return Boolean(event) && text.includes("# Model Summary") && text.includes("kept model goal");
+    })() && modelSummaryRun.some((entry) => entry.type === "done"),
+    JSON.stringify({ modelSummaryCalls, events: modelSummaryRun.map((entry) => entry.type), summary: modelSummaryRun.find((entry) => entry.type === "compaction")?.summaryFile }));
+
+const archiveHistory = [
+    { seq: 1, role: "user", content: "head request" },
+    { seq: 2, role: "assistant", content: "middle secret sk-" + "a".repeat(32) },
+    { seq: 3, role: "user", content: "middle follow-up" },
+    { seq: 4, role: "assistant", content: "recent answer" },
+    { seq: 5, role: "user", content: "latest request" },
+];
+const archivedCompacted = compactionModule.compactMessages(archiveHistory, {
+    ...compactionModule.DEFAULT_COMPACTION_CONFIG,
+    keepTurns: 1,
+    localThresholdRatio: 0.0001,
+}, { contextWindow: 32_768, providerId: "deepseek", model: "deepseek-v4-pro" });
+const archiveText = archivedCompacted.archiveFile && existsSync(archivedCompacted.archiveFile)
+    ? readFileSync(archivedCompacted.archiveFile, "utf8")
+    : "";
+ok("55-C04 compaction archives the full dropped middle history with redaction",
+    archivedCompacted.compacted === true && Boolean(archivedCompacted.archiveFile) &&
+        archivedCompacted.archiveFile !== archivedCompacted.summaryFile &&
+        archiveText.includes("# Compaction archive") && archiveText.includes("middle follow-up") &&
+        archiveText.includes("[REDACTED]") && !archiveText.includes("sk-" + "a".repeat(32)) &&
+        /^summary-\d+.*\.archive\.md$/i.test(archivedCompacted.archiveFile.split(/[\\/]/).pop() ?? "") &&
+        archivedCompacted.messages.some((message) => message.role === "system" &&
+            message.content.includes("[context compacted") && message.content.includes(`Archive file: ${archivedCompacted.archiveFile}.`)),
+    JSON.stringify({ archiveFile: archivedCompacted.archiveFile, summaryFile: archivedCompacted.summaryFile, archiveChars: archiveText.length }));
+const archiveRecall = compactionModule.readCompactionArchive(archivedCompacted.archiveFile, 0);
+const archiveEscape = compactionModule.readCompactionArchive("../outside.md");
+ok("55-C04 archive reader validates containment and returns a specific archived message",
+    archiveRecall.ok === true && archiveRecall.messageCount === 2 &&
+        archiveRecall.message?.role === "assistant" &&
+        String(archiveRecall.message?.content ?? "").includes("middle secret [REDACTED]") &&
+        !String(archiveRecall.message?.content ?? "").includes("sk-" + "a".repeat(32)) &&
+        archiveEscape.ok === false,
+    JSON.stringify({ archiveRecall, archiveEscape }));
+const archiveCommandLog = slog.createSessionLog({ providerId: "deepseek", model: "deepseek-v4-pro", cwd: stage0 });
+archiveCommandLog.append({ type: "user", content: "archive recall" });
+archiveCommandLog.append({ type: "compacted", source: "local", archiveRef: archivedCompacted.archiveFile, keepMessages: 1, reason: "manual" });
+archiveCommandLog.close();
+const archiveCommandResult = compactStatusModule.compactCommand.run({ args: ["archive", "latest", "0"], state: { history: [] }, actions: {} });
+ok("55-C04 /compact archive reads archived message by index",
+    typeof archiveCommandResult.message === "string" &&
+        archiveCommandResult.message.includes("Archive #") &&
+        archiveCommandResult.message.includes("middle secret [REDACTED]"),
+    String(archiveCommandResult.message).slice(0, 240));
+
+const prunerModule = await load("agent/tool-result-pruner.js");
+const pruneHistory = [
+    { role: "user", content: "old request" },
+    { role: "assistant", content: "old calls", toolCalls: [
+        { id: "old-read", name: "read_file", arguments: JSON.stringify({ path: "old.txt" }) },
+        { id: "old-write", name: "write_file", arguments: JSON.stringify({ path: "keep.txt" }) },
+    ] },
+    { role: "tool", toolCallId: "old-read", content: "R".repeat(10_000) },
+    { role: "tool", toolCallId: "old-write", content: "W".repeat(10_000) },
+    { role: "user", content: "new request" },
+    { role: "assistant", content: "new call", toolCalls: [{ id: "new-read", name: "read_file", arguments: JSON.stringify({ path: "new.txt" }) }] },
+    { role: "tool", toolCallId: "new-read", content: "N".repeat(10_000) },
+];
+const prunedL1 = prunerModule.pruneOldToolResults(pruneHistory, { enabled: true, keepRecent: 1, minTokens: 100 }, { providerId: "deepseek", model: "deepseek-v4-pro" });
+const prunedOld = prunedL1.messages.find((message) => message.toolCallId === "old-read");
+const prunedWrite = prunedL1.messages.find((message) => message.toolCallId === "old-write");
+const prunedNew = prunedL1.messages.find((message) => message.toolCallId === "new-read");
+ok("55-C06 L1 cleanup clears old large native tool results and preserves current turn/edit tools",
+    prunedL1.changed === true && prunedL1.entries.length === 1 &&
+        prunedL1.entries[0].toolCallId === "old-read" && prunedL1.entries[0].toolName === "read_file" &&
+        String(prunedOld?.content ?? "").startsWith("[cleared:") && String(prunedOld?.content ?? "").includes("old.txt") &&
+        String(prunedWrite?.content ?? "") === "W".repeat(10_000) &&
+        String(prunedNew?.content ?? "") === "N".repeat(10_000),
+    JSON.stringify({ entries: prunedL1.entries, old: prunedOld?.content, newLength: String(prunedNew?.content ?? "").length }));
+const projectionL1 = await load("session/projection.js");
+const l1ProjectionMessages = projectionL1.factsToMessages([
+    { seq: 1, type: "user", content: "old request" },
+    { seq: 2, type: "assistant_raw", content: "call", toolCalls: [{ id: "old-read", name: "read_file", arguments: "{}" }] },
+    { seq: 3, type: "tool_result", id: "old-read", tool: "read_file", ok: true, output: "ORIGINAL-VERY-LONG" },
+    { seq: 4, type: "tool_result_cleared", version: 1, entries: [{ toolCallId: "old-read", placeholder: "[cleared: read_file; original preserved in session facts]" }] },
+    { seq: 5, type: "user", content: "new request" },
+]);
+const l1ProjectedTool = l1ProjectionMessages.find((message) => message.role === "tool" && message.toolCallId === "old-read");
+ok("55-C06 tool_result_cleared facts restore the same placeholder on resume",
+    String(l1ProjectedTool?.content ?? "").startsWith("[cleared:") &&
+        !String(l1ProjectedTool?.content ?? "").includes("ORIGINAL-VERY-LONG"),
+    JSON.stringify({ tool: l1ProjectedTool }));
+const previousL1Keep = process.env.FASTCODE_L1_CLEANUP_KEEP_RECENT;
+const previousL1Min = process.env.FASTCODE_L1_CLEANUP_MIN_TOKENS;
+process.env.FASTCODE_L1_CLEANUP_KEEP_RECENT = "1";
+process.env.FASTCODE_L1_CLEANUP_MIN_TOKENS = "100";
+let runnerL1Entries;
+const l1RunnerRun = await collect(runner.runAgent({
+    provider: scriptedProvider([{ text: "ok" }]),
+    model: "mock",
+    prompt: "current request",
+    maxTurns: 1,
+    cwd: stage0,
+    messages: pruneHistory.slice(0, 4),
+    compaction: { ...compactionModule.DEFAULT_COMPACTION_CONFIG, localThresholdRatio: 0.0001 },
+    onToolResultsPruned: (entries) => {
+        runnerL1Entries = entries;
+    },
+}));
+if (previousL1Keep === undefined) delete process.env.FASTCODE_L1_CLEANUP_KEEP_RECENT; else process.env.FASTCODE_L1_CLEANUP_KEEP_RECENT = previousL1Keep;
+if (previousL1Min === undefined) delete process.env.FASTCODE_L1_CLEANUP_MIN_TOKENS; else process.env.FASTCODE_L1_CLEANUP_MIN_TOKENS = previousL1Min;
+ok("55-C06 runner feeds L1 cleanup entries to the persistence callback under pressure",
+    Array.isArray(runnerL1Entries) && runnerL1Entries.length === 1 && runnerL1Entries[0].toolCallId === "old-read" &&
+        l1RunnerRun.some((event) => event.type === "done"),
+    JSON.stringify({ runnerL1Entries, events: l1RunnerRun.map((event) => event.type) }));
+
+let overflowStreamCalls = 0;
+const overflowProvider = {
+    id: "mock",
+    label: "Mock",
+    authEnv: [],
+    baseUrl: "",
+    defaultModel: "mock",
+    listModels: async () => [],
+    capabilities: { retryable: false },
+    async *stream() {
+        overflowStreamCalls += 1;
+        if (overflowStreamCalls === 1)
+            throw new Error("maximum context length exceeded: prompt too long");
+        yield { delta: "recovered", done: false };
+        yield { delta: "", done: true };
+    },
+};
+const overflowRun = await collect(runner.runAgent({
+    provider: overflowProvider,
+    model: "mock",
+    prompt: "go",
+    maxTurns: 2,
+    cwd: stage0,
+    messages: pairHistory,
+    compaction: { ...compactionModule.DEFAULT_COMPACTION_CONFIG, localThresholdRatio: 0.999, reserveTokens: 0 },
+}));
+const overflowCompacted = overflowRun.find((event) => event.type === "compaction" && event.recovery === "overflow");
+ok("55-C03 context overflow triggers one compact-and-retry without output loss",
+    overflowStreamCalls === 2 && Boolean(overflowCompacted) &&
+        overflowCompacted.reason !== "anchor" && overflowCompacted.source === "local" &&
+        overflowRun.some((event) => event.type === "notice" && /Context overflow detected/.test(event.text)) &&
+        overflowRun.some((event) => event.type === "done" && event.stopReason === "complete"),
+    JSON.stringify({ overflowStreamCalls, events: overflowRun.map((event) => event.type), overflowCompacted }));
+
+let partialOverflowCalls = 0;
+const partialOverflowProvider = {
+    id: "mock",
+    label: "Mock",
+    authEnv: [],
+    baseUrl: "",
+    defaultModel: "mock",
+    listModels: async () => [],
+    capabilities: { retryable: false },
+    async *stream() {
+        partialOverflowCalls += 1;
+        yield { delta: "partial answer", done: false };
+        throw new Error("maximum context length exceeded: prompt too long");
+    },
+};
+const partialOverflowRun = await collect(runner.runAgent({
+    provider: partialOverflowProvider,
+    model: "mock",
+    prompt: "go",
+    maxTurns: 1,
+    cwd: stage0,
+    messages: pairHistory,
+    compaction: { ...compactionModule.DEFAULT_COMPACTION_CONFIG, localThresholdRatio: 0.999, reserveTokens: 0 },
+}));
+ok("55-C03 overflow recovery does not replay after partial output",
+    partialOverflowCalls === 1 && !partialOverflowRun.some((event) => event.type === "compaction" && event.recovery === "overflow") &&
+        partialOverflowRun.some((event) => event.type === "error" && event.kind === "stream_error"),
+    JSON.stringify({ partialOverflowCalls, events: partialOverflowRun.map((event) => event.type) }));
+
 const blobHistory = [{ role: "user", content: "head" }];
 for (let i = 0; i < 20; i += 1) {
     blobHistory.push({ role: "assistant", content: `step ${i}` });
