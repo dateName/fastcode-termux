@@ -2,9 +2,9 @@
 
 本文件记录每个版本的用户可见变化。逐项的技术修复明细见 [PATCHES.md](PATCHES.md)。
 
-## 0.1.9-beta.5（未发布，工作树；上一版 GitHub prerelease 为 0.1.9-beta.4）
+## 0.1.9-beta.5（55 修复已提交；上一版 GitHub prerelease 为 0.1.9-beta.4）
 
-> 状态：`package.json` = `0.1.9-beta.5`（工作树含 55 阶段 1 未提交改动/未发布；上一版 tag `v0.1.9-beta.4`、GitHub prerelease 已发布；npm 未发布）。
+> 状态：`package.json` = `0.1.9-beta.5`（55 修复已提交；GitHub Release/npm 发布状态以实际查询为准；上一版 tag `v0.1.9-beta.4`、GitHub prerelease 已发布；npm 未发布）。
 > 验证（Windows，2026-12-22）：smoke **696/696**、CLI **38/38**、hook **13/13**、security **25/25**、bundle **2,340,761**；Termux（2026-12-19，Node v24.23.0，历史）：smoke **672/672**、security **26/26**；Linux/POSIX 未另跑；55 阶段 1/C/B05/C06/B03/D01/D02/D03/D04/E02 尚未在 Termux 复跑。
 >
 > 逐项技术明细见 `PATCHES.md`；recovery/事件/流式等契约以 `docs/ARCHITECTURE.md`、`docs/MODULES.md` 为准。
